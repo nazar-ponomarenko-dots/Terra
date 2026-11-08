@@ -238,7 +238,7 @@ static void test_json_depth(void) {
 static void test_diagnostics_first_line(void) {
     const char *src = "<?php echo (1; ?>";
     core_located *at =
-        core_locate(src, (core_span){13, 14},
+        core_locate(src, strlen(src), (core_span){13, 14},
                     "expected `)` to close the group, found `;`");
     check(at != NULL, "locate first line");
     check(at->line == 1 && at->col == 14, "locate first line line/col");
@@ -292,7 +292,7 @@ static char char_at(const char *s, size_t index) {
 
 static void test_diagnostics_caret(void) {
     const char *src = "<?php $x = 1; echo $y; ?>";
-    core_located *at = core_locate(src, (core_span){14, 18}, "unknown function `echo`");
+    core_located *at = core_locate(src, strlen(src), (core_span){14, 18}, "unknown function `echo`");
     check(at != NULL && at->col == 15, "caret column");
     if (at) {
         size_t caret_col = strlen(at->caret) - 1;
@@ -302,7 +302,7 @@ static void test_diagnostics_caret(void) {
     core_located_free(at);
 
     const char *multi = "<?php\n$a = 1;\n$b = $a +;\n";
-    at = core_locate(multi, (core_span){22, 23}, "expected an expression, found `;`");
+    at = core_locate(multi, strlen(multi), (core_span){22, 23}, "expected an expression, found `;`");
     check(at != NULL, "later line located");
     if (at) {
         expect(at->snippet, "$b = $a +;", "later line snippet");
@@ -315,7 +315,7 @@ static void test_diagnostics_caret(void) {
 static void test_diagnostics_utf8_and_tabs(void) {
     const char *multi = "<?php // \xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 "
                         "$x = ; ?>";
-    core_located *at = core_locate(multi, (core_span){27, 28}, "expected an expression");
+    core_located *at = core_locate(multi, strlen(multi), (core_span){27, 28}, "expected an expression");
     check(at != NULL, "utf8 located");
     if (at) {
         size_t caret_col = strlen(at->caret) - 1;
@@ -325,7 +325,7 @@ static void test_diagnostics_utf8_and_tabs(void) {
     core_located_free(at);
 
     const char *tabs = "<?php\n\t\t$x = ;\n";
-    at = core_locate(tabs, (core_span){8, 9}, "expected an expression");
+    at = core_locate(tabs, strlen(tabs), (core_span){8, 9}, "expected an expression");
     check(at != NULL, "tabs located");
     if (at) {
         expect(at->snippet, "        $x = ;", "tabs expanded");
@@ -335,7 +335,7 @@ static void test_diagnostics_utf8_and_tabs(void) {
     core_located_free(at);
 
     const char *crlf = "<?php echo 1;\r\n<?php $x = ;\r\n";
-    at = core_locate(crlf, (core_span){24, 25}, "expected an expression");
+    at = core_locate(crlf, strlen(crlf), (core_span){24, 25}, "expected an expression");
     check(at != NULL && at->line == 2, "crlf line");
     if (at) {
         size_t n = strlen(at->snippet);
@@ -356,7 +356,7 @@ static void test_diagnostics_window(void) {
     size_t nchars = strlen(src);
     uint32_t at_pos = (uint32_t)(nchars - 9);
     core_located *at =
-        core_locate(src, (core_span){at_pos, at_pos + 1}, "expected an expression");
+        core_locate(src, strlen(src), (core_span){at_pos, at_pos + 1}, "expected an expression");
     check(at != NULL, "window located");
     if (at) {
         check(at->windowed, "long line is windowed");
@@ -404,7 +404,7 @@ static void test_diagnostics_misc(void) {
     const char *error = "expected `;` after an expression, found 'put'";
     const char *second_call = strstr(src, "put(\"world\")");
     core_located *at = core_locate(
-        src, (core_span){(uint32_t)(second_call - src),
+        src, strlen(src), (core_span){(uint32_t)(second_call - src),
                          (uint32_t)(second_call - src + 3)}, error);
     char *block = core_format_block("missing-semi.t", error, at);
     check(block != NULL, "block with hint");
@@ -434,7 +434,7 @@ static void test_diagnostics_misc(void) {
     core_located_free(at);
 
     const char *one_past = "<?php echo (1";
-    at = core_locate(one_past, (core_span){13, 13},
+    at = core_locate(one_past, strlen(one_past), (core_span){13, 13},
                      "expected an expression, found end of file");
     check(at != NULL, "one-past-end located");
     if (at) {

@@ -300,6 +300,7 @@ static bool scope_define(tess_scope *sc, const char *name, sym_kind kind,
 typedef struct {
     tess_program *program;
     const char  *src;
+    size_t       srclen;
     const char  *path;
     bool         failed;
     tess_scope  *scope;
@@ -328,7 +329,7 @@ static void report(tess_sema *s, uint32_t start, uint32_t end,
     s->failed = true;
 
     const char *name = s->path ? s->path : "<input>";
-    core_located *at = core_locate(s->src, (core_span){start, end}, msg);
+    core_located *at = core_locate(s->src, s->srclen, (core_span){start, end}, msg);
     if (at == NULL) {
         fprintf(stderr, "%s: error: %s\n", name, msg);
         return;
@@ -1094,6 +1095,20 @@ static bool eval_const_int(const tess_expr *e, int64_t *out) {
  * Expression checker with type checking
  * ------------------------------------------------------------------------- */
 
+static bool check_c_module_member(tess_sema *s, tess_expr *e) {
+    if (e == NULL || e->kind != TESS_EXPR_MEMBER || e->as.member.object == NULL ||
+        e->as.member.object->kind != TESS_EXPR_MODULE) return true;
+    const char *mtarget = module_table_find(&s->modules, e->as.member.object->as.module);
+    if (mtarget == NULL || (strcmp(mtarget, "c") != 0 && strcmp(mtarget, "std") != 0 &&
+        strcmp(mtarget, "libc") != 0)) return true;
+    const char *name = e->as.member.name ? e->as.member.name : "";
+    if (fn_table_find(&s->fns, NULL, name) != NULL) return true;
+    char msg[256];
+    snprintf(msg, sizeof msg, "unknown member `%s` of C module (declare it with `extern fn`)", name);
+    report(s, e->start, e->end, msg);
+    return false;
+}
+
 static bool check_expr(tess_sema *s, tess_expr *e) {
     if (s->failed || e == NULL) return !s->failed;
 
@@ -1393,7 +1408,6 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                 callee->as.member.object->kind == TESS_EXPR_MODULE;
             if (module_call) {
                 if (!check_expr(s, callee)) return false;
-                /* Native math module: only known functions are callable. */
                 const char *mtarget = module_table_find(
                     &s->modules, callee->as.member.object->as.module);
                 if (mtarget != NULL && strcmp(mtarget, "math") == 0 &&
@@ -1404,6 +1418,20 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     report(s, callee->start, callee->end, msg);
                     return false;
                 }
+                if (mtarget != NULL &&
+                    (strcmp(mtarget, "c") == 0 || strcmp(mtarget, "std") == 0 ||
+                     strcmp(mtarget, "libc") == 0) &&
+                    fn_table_find(&s->fns, NULL,
+                                  callee->as.member.name ? callee->as.member.name : "") == NULL) {
+                    char msg[256];
+                    snprintf(msg, sizeof msg,
+                             "unknown member `%s` of C module (declare it with `extern fn`)",
+                             callee->as.member.name ? callee->as.member.name : "");
+                    report(s, callee->start, callee->end, msg);
+                    return false;
+                }
+            } else if (callee->kind == TESS_EXPR_MEMBER) {
+                if (!check_c_module_member(s, callee)) return false;
             }
 
             /* Method calls: validate arity and argument types when the
@@ -2525,12 +2553,14 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
  * Public entry point
  * ------------------------------------------------------------------------- */
 
-bool tess_sema_check(tess_program *program, const char *src, const char *path) {
+bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
+                      const char *path) {
     if (program == NULL) return false;
 
     tess_sema s = {0};
     s.program = program;
     s.src  = src  ? src  : "";
+    s.srclen = src ? srclen : 0;
     s.path = path ? path : "<input>";
 
     /* Global scope */

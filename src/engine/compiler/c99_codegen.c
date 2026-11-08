@@ -815,8 +815,8 @@ static bool is_builtin_type_name(const char *tess_type) {
  * Instances of user-defined classes are heap objects, so fields and
  * parameters of class type are pointers.
  */
-static void append_declarator(c99_codegen *gen, const char *tess_type,
-                              const char *name) {
+static void append_declarator_ex(c99_codegen *gen, const char *tess_type,
+                                 const char *name, bool zero_init) {
     bool is_volatile = tess_type != NULL && strncmp(tess_type, "volatile ", 9) == 0;
     if (is_volatile) tess_type += 9;
     bool generic_slice = tess_type != NULL && strncmp(tess_type, "slice[", 6) == 0;
@@ -841,6 +841,12 @@ static void append_declarator(c99_codegen *gen, const char *tess_type,
     } else if (!generic_slice && tess_type != NULL && tess_type[base_len] == '[') {
         append_str(gen, tess_type + base_len);
     }
+    if (zero_init) append_str(gen, " = {0}");
+}
+
+static void append_declarator(c99_codegen *gen, const char *tess_type,
+                              const char *name) {
+    append_declarator_ex(gen, tess_type, name, false);
 }
 
 static void append_return_type(c99_codegen *gen, const char *tess_type) {
@@ -1247,20 +1253,25 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             const char *slice_type = expr->as.index.object != NULL &&
                 expr->as.index.object->kind == TESS_EXPR_IDENT
                 ? get_var_class(gen, expr->as.index.object->as.ident) : NULL;
+            /* Bounds checks are emitted as a checked subscript rather than a
+             * comma expression so the result stays an lvalue (`&a[i]`,
+             * assignments) even in --safe mode. */
             if ((expr->as.index.object != NULL &&
                  expr->as.index.object->kind == TESS_EXPR_SLICE) ||
                 (slice_type != NULL && strcmp(slice_type, "terra_slice") == 0)) {
-                if (gen->safe) {
-                    append_str(gen, "((void)terra_check_index((long long)(");
-                    c99_codegen_expr(gen, expr->as.index.index);
-                    append_str(gen, "), (long long)(");
-                    c99_codegen_expr(gen, expr->as.index.object);
-                    append_str(gen, ").len)), ");
-                }
                 append_str(gen, "((");
                 append_str(gen, tess_type_to_c(expr_element_type(gen, expr->as.index.object)));
                 append_str(gen, "*)(("); c99_codegen_expr(gen, expr->as.index.object);
-                append_str(gen, ").data))[" ); c99_codegen_expr(gen, expr->as.index.index);
+                append_str(gen, ").data))[");
+                if (gen->safe) {
+                    append_str(gen, "terra_check_index((long long)(");
+                    c99_codegen_expr(gen, expr->as.index.index);
+                    append_str(gen, "), (long long)(");
+                    c99_codegen_expr(gen, expr->as.index.object);
+                    append_str(gen, ").len)");
+                } else {
+                    c99_codegen_expr(gen, expr->as.index.index);
+                }
                 append_str(gen, "]");
                 break;
             }
@@ -1271,18 +1282,21 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 strcmp(get_var_class(gen, expr->as.index.object->as.ident),
                        "fixedarray") == 0) {
                 idx_checked = true;
-                append_str(gen, "((void)terra_check_index((long long)(");
+            }
+            append_str(gen, "("); c99_codegen_expr(gen, expr->as.index.object);
+            append_str(gen, ")[");
+            if (idx_checked) {
+                append_str(gen, "terra_check_index((long long)(");
                 c99_codegen_expr(gen, expr->as.index.index);
                 append_str(gen, "), (long long)(sizeof(");
                 c99_codegen_expr(gen, expr->as.index.object);
                 append_str(gen, ") / sizeof((");
                 c99_codegen_expr(gen, expr->as.index.object);
-                append_str(gen, ")[0]))), ");
+                append_str(gen, ")[0])))");
+            } else {
+                c99_codegen_expr(gen, expr->as.index.index);
             }
-            append_str(gen, "("); c99_codegen_expr(gen, expr->as.index.object);
-            append_str(gen, "["); c99_codegen_expr(gen, expr->as.index.index);
-            append_str(gen, "])");
-            if (idx_checked) append_str(gen, ")");
+            append_str(gen, "]");
             break;
         }
         case TESS_EXPR_ARRAY: {
@@ -1911,6 +1925,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                             ? construction_class(gen, stmt->as.assign.value) : NULL;
                         if (class_type != NULL) {
                             append_fprintf(gen, "%s* ", class_type);
+                            append_ident(gen, name);
+                            target_emitted = true;
                             record_var_class(gen, name, class_type);
                         } else {
                             if (stmt->as.assign.value->kind == TESS_EXPR_ARRAY &&
@@ -1940,6 +1956,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                                     record_var_class(gen, name, stmt->as.assign.declared_type);
                             } else {
                                 append_fprintf(gen, "%s ", expr_type_name(gen, stmt->as.assign.value));
+                                append_ident(gen, name);
+                                target_emitted = true;
                             }
                         }
                         mark_declared_var(gen, name);
@@ -3093,10 +3111,17 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
     if (gen->runtime_used & RT_INPUT) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline char* terra_input(void){\n"
+            "    const size_t max_input = (size_t)1 << 24;\n"
             "    size_t cap=256, len=0; char* buf=(char*)malloc(cap); if(!buf) return NULL;\n"
             "    int c;\n"
             "    while((c=fgetc(stdin))!=EOF && c!='\\n'){\n"
-            "        if(len+1>=cap){ if(cap>SIZE_MAX/2){ free(buf); return NULL; } size_t next=cap*2; char* nb=(char*)realloc(buf,next); if(!nb){ free(buf); return NULL; } buf=nb; cap=next; }\n"
+            "        if(len >= max_input) break;\n"
+            "        if(len+1>=cap){\n"
+            "            if(cap>SIZE_MAX/2 || cap >= max_input){ free(buf); return NULL; }\n"
+            "            size_t next=cap*2; if(next > max_input) next = max_input + 1;\n"
+            "            char* nb=(char*)realloc(buf,next); if(!nb){ free(buf); return NULL; }\n"
+            "            buf=nb; cap=next;\n"
+            "        }\n"
             "        buf[len++]=(char)c;\n"
             "    }\n"
             "    buf[len]='\\0'; return buf;\n"

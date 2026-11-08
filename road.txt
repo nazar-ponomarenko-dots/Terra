@@ -2,11 +2,15 @@
 [] - Stdlib: `int_from_str`/`float_from_str` variants that report parse failure (return bool + out value or a sentinel), replacing the silent-zero behavior of `int("garbage")`.
 [] - Sema: validate `@c`/`@std` module members against the imported headers' known set, like math already does, so typos fail at compile time.
 [] - Codegen: apply --safe checked arithmetic to compound assignments (`x += y`) and to arguments passed to user functions when they cross a trust boundary.
-[] - Tests: e2e coverage for `--safe` in-bounds execution of every array/slice example (compile all examples twice: default and --safe).
-[] - Build: decide the fate of `CORE_NO_STDIO` (defined for EMBEDDED but consumed by no core source).
+[x] - Tests: e2e coverage for `--safe` in-bounds execution of every array/slice example (compile all examples twice: default and --safe).
+[x] - Build: decide the fate of `CORE_NO_STDIO` (defined for EMBEDDED but consumed by no core source).
 [] - Codegen: zero-initialize every generated local (`= {0}`) so no path can read an uninitialized variable (C99 UB).
 [] - Codegen: replace hidden struct padding with explicit zero-filled `uint8_t _padN[...]` fields so padding bytes cannot leak through `memcmp`/I/O.
 [] - Codegen: emit C99 static assertions (negative-array-size trick) for `sizeof(void*)` and every generated struct against the compiler-computed layout.
 [] - Runtime: add `zl_secure_zero` (volatile loop + asm memory barrier) so Dead Store Elimination cannot remove secret wiping.
 [x] - Build/CLI: force a non-overridable hardening flag profile for `--compile` (`-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=3`).
 [] - Codegen: deterministic name mangling with a `zl_` prefix for every emitted C identifier to avoid C keywords, reserved names and standard-header macros.
+[] - Codegen: preserve unmangled/exact symbol names for `extern fn`, imported C declarations, and entry points so C ABI/linkage is not broken by mangling.
+[] - Codegen: lower --safe checked operations (including `x += y`, indexing, and call arguments) so each operand with side effects is evaluated exactly once via temporaries.
+[] - Freestanding: verify the emitted object has no unexpected hosted/libc external symbols (e.g. `nm`/`readelf` check) for the supported freestanding subset.
+[] - CI/tests: compile generated C with strict warnings (`-Wall -Wextra`, fail on warnings where practical) under gcc/clang and run sanitizers on Terra plus --safe e2e cases.
