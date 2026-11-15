@@ -1,7 +1,9 @@
 # 🗺️ Terra (Tesseract Compiler) Roadmap
 
 > **Terra** is a compiler for the Tesseract language — a prototype modern compilation system written in C23.  
-> *This roadmap outlines the development path from version 0.1 to 1.0 and beyond.*
+> *This roadmap outlines the development path from version 0.1 to 1.0 and beyond.
+> Versioning restarted at 0.1, so all earlier releases are now numbered as the
+> 0.0.x series.*
 
 ---
 
@@ -23,7 +25,7 @@ Every release adheres to these principles:
 | Priority | Area | Description |
 |----------|------|-------------|
 | 🔥 **Critical** | Compilation Speed | Fast compilation for projects from 1K to 100K LOC |
-| ⚡ **High** | Code Generation | Multiple backends: C99, LLVM IR, WebAssembly |
+| ⚡ **High** | Code Generation | C99 backend, cross-compilation, WebAssembly (future) |
 | 🌐 **High** | Cross-Platform Support | x86_64, ARM64, RISC-V with automated CI |
 | 🛠️ **Medium** | IDE Integration | LSP server, debugger, profiler, package manager |
 
@@ -54,18 +56,18 @@ Rules of the queue:
 |---------|------------|--------|
 | **0.0.1** | Lexer + Parser + Sema, CLI, demo examples | 🟢 Released |
 | **0.0.2** | Error diagnostics with location info, test suite foundation | 🟢 Released |
-| **0.1** | AST optimization passes, initial C99 codegen | 🟢 Released |
-| **0.3.0** | C99 code generation, modular backend architecture, language syntax updates | ✅ Complete |
-| **0.4.0** | Native C headers, clearer declarations, application-oriented control flow and executable builds | ✅ Complete |
-| **0.5.0 (Current)** | Standard library: Python-style string methods, validated math module, `--safe` runtime checking | 🏗️ In Progress |
+| **0.0.3** | AST optimization passes, initial C99 codegen | 🟢 Released |
+| **0.0.4** | C99 code generation, modular backend architecture, language syntax updates | ✅ Complete |
+| **0.0.5** | Native C headers, clearer declarations, application-oriented control flow and executable builds | ✅ Complete |
+| **0.1 (Current)** | Standard library: Python-style string methods, validated math module, `--safe` runtime checking | 🏗️ In Progress |
 
 ---
 
-## 📅 Development Phases (0.4 → 1.0)
+## 📅 Development Phases (0.1 → 1.0)
 
 Each phase builds upon the previous one while maintaining API/ABI stability.
 
-### Standard library and safe runtime (active direction, 0.5)
+### Standard library and safe runtime (active direction, 0.1)
 
 - [x] Builtin string methods on string receivers, validated in sema and
   dispatched to selective `terra_str_*` runtime helpers: `len at find count
@@ -243,7 +245,7 @@ planned here because it changes codegen, IR and language semantics.
 
 ---
 
-### Phase X: Version 0.4 — Runtime Library & Executable Programs
+### Phase X: Version 0.0.5 — Runtime Library & Executable Programs
 
 #### 🎯 Objectives
 
@@ -330,7 +332,7 @@ Benefits:
 
 ---
 
-### Phase 3: Version 0.5 — Optimizations & Multi-Backend Support
+### Phase 3: Optimizations & C99/WebAssembly Backends
 
 #### 🎯 Objectives
 
@@ -345,17 +347,15 @@ Apply optimization passes and enable multiple target backends.
 | Inline Expansion | Medium | Embed small functions | 🟡 Next |
 | Loop Unrolling | Medium | Expand loop iterations | 🔮 Future |
 
-#### ✨ Multi-Backend Architecture
+#### ✨ Backend Architecture
 
 **Supported Backends:**
 - **C99 Backend** (✅ Implemented) - Production-ready
-- **LLVM IR Backend** (🔵 Planned) - Max performance
 - **WebAssembly Backend** (🔮 Future) - Web/edge deployment
 
 **Backend Interface:**
 ```c
 backend_codegen* backend_create_c99(config);
-backend_codegen* backend_create_llvm(config);
 backend_codegen* backend_create_wasm(config);
 
 bool backend_generate(backend, ast, output_buffer);
@@ -366,10 +366,6 @@ Usage:
 terra build --emit c99 program.t -o program.c
 clang -O2 program.c -o program
 
-terra build --emit llvm program.t -o program.ll
-opt -O3 program.ll -o program_opt.ll
-clang program_opt.ll -o program
-
 terra build --emit wasm program.t -o program.wasm
 node program.wasm
 ```
@@ -377,7 +373,6 @@ node program.wasm
 #### 📋 Deliverables
 
 - [ ] AST optimization pipeline
-- [ ] LLVM IR backend (via llvm-capi)
 - [ ] WASM binary format writer
 - [ ] Cross-compilation toolchain support
 - [ ] Backend abstraction layer tests
@@ -386,14 +381,12 @@ node program.wasm
 
 | Metric | Target | Platform |
 |--------|--------|----------|
-| LLVM IR validity | Passes `opt -O3` | All LLVM versions |
 | WASM execution | Runs in browser | Chrome, Firefox, Edge |
 | WASM execution | Runs in Node.js | v18+ |
-| Performance (LLVM) | ≥ 1.5x better | vs C99 backend |
 
 ---
 
-### Diagnostics & Test Infrastructure (0.2)
+### Diagnostics & Test Infrastructure (completed, pre-0.1)
 
 #### 🎯 Objectives
 
@@ -444,7 +437,7 @@ help: did you mean str(x)?
 
 ---
 
-### Phase 2: Version 0.3 — C99 Codegen Backend
+### Phase 2: Version 0.0.4 — C99 Codegen Backend
 
 #### 🎯 Objectives
 
@@ -521,7 +514,7 @@ Memory management and standard functions:
 
 ---
 
-### Phase 3: Version 0.5 — Optimizations & Performance
+### Phase 3: Optimizations & Performance
 
 #### 🎯 Objectives
 
@@ -566,7 +559,7 @@ return compute(x);  // inlined if small enough
 
 ---
 
-### Phase 4: Version 0.5 — Multi-Target Support
+### Phase 4: Multi-Target Support
 
 #### 🎯 Objectives
 
@@ -577,17 +570,9 @@ Support multiple compilation targets for different use cases.
 | Backend | Use Case | Priority | Timeline |
 |---------|----------|----------|----------|
 | C99 | General purpose | High | ✅ Done |
-| LLVM IR | Max performance | High | 🟡 Next |
 | WebAssembly | Web/edge | Medium | 🏗️ Later |
-| Native (x86) | Raw speed | Low | 🔮 Future |
 
 #### ✨ Features
-
-**LLVM IR Backend:**
-```bash
-terra compile --emit llvm-ir program.t -o program.ll
-clang --target=x86_64-linux-gnu -O3 program.ll -o program
-```
 
 **WebAssembly Backend:**
 ```bash
@@ -609,7 +594,6 @@ terra compile --target aarch64-linux-gnu program.t
 
 #### 📋 Deliverables
 
-- [ ] LLVM IR code generation (via llvm-capi)
 - [ ] WebAssembly binary format writer
 - [ ] Cross-compilation toolchain support
 - [ ] Runtime JIT for dynamic compilation
@@ -619,15 +603,13 @@ terra compile --target aarch64-linux-gnu program.t
 
 | Metric | Target | Platform |
 |--------|--------|----------|
-| LLVM IR validity | Passes `opt -O3` | All LLVM versions |
 | WASM execution | Runs in browser | Chrome, Firefox, Edge |
 | WASM execution | Runs in Node.js | v18+ |
 | Cross-compilation | Successful binaries | Linux→Win, Mac, ARM |
-| Performance (LLVM) | ≥ 1.5x better | vs C99 backend |
 
 ---
 
-### Phase 5: Version 0.6 — Standard Library & Package Manager
+### Phase 5: Version 0.2 — Standard Library & Package Manager
 
 #### 🎯 Objectives
 
@@ -653,7 +635,7 @@ name = "my-project"
 version = "0.1.0"
 
 [dependencies]
-stdlib = ">=0.6.0"
+stdlib = ">=0.2.0"
 http-client = "1.2.3"
 json-parser = "^2.0"
 
@@ -695,7 +677,7 @@ fn main() {
 
 ---
 
-### Phase 6: Version 0.7 — Concurrency & Parallelism
+### Phase 6: Version 0.3 — Concurrency & Parallelism
 
 #### 🎯 Objectives
 
@@ -745,7 +727,7 @@ let value = channel.recv().await;
 
 ---
 
-### Phase 7: Version 0.8 — Advanced Type System
+### Phase 7: Version 0.4 — Advanced Type System
 
 #### 🎯 Objectives
 
@@ -824,7 +806,7 @@ impl Printable for Int {
 
 ---
 
-### Phase 8: Version 0.9 — Tooling & Developer Experience
+### Phase 8: Version 0.5 — Tooling & Developer Experience
 
 #### 🎯 Objectives
 

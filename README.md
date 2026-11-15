@@ -36,23 +36,24 @@ Hello there!
 
 ## 🗺️ Mini roadmap
 
-> Terra is a prototype; the language and generated output may change. Current
-> stage: **0.5 — standard library and safe runtime**.
+> Terra is a prototype; the language and generated output may change. The
+> project restarted its versioning at **0.1**, so all earlier work is now
+> numbered as the 0.0.x series. Current stage:
+> **0.1 — standard library and safe runtime**.
 
 | Version | Milestone | Status |
 |---------|-----------|--------|
-| 0.1 | Lexer, parser, sema, first C99 codegen | ✅ |
-| 0.2 | Diagnostics and test foundation | ✅ |
-| 0.3 | Production C99 backend, modular engine | ✅ |
-| 0.4 | Native C interop (`import`, `extern fn`, `link`, `--compile`), `fn main`, `for` loops, systems types: arrays, slices, pointers, C-layout `struct`/`union`, `asm` | ✅ |
-| 0.5 | Standard library: string methods, validated `math`, `--safe` arithmetic/indexing, binary/hex literals | 🏗️ current |
-| 0.6 | Broader standard library and package manager | 🔵 planned |
-| 0.7 | Concurrency and parallelism | 🔵 planned |
-| 0.8 | Advanced type system | 🔵 planned |
-| 0.9 | Tooling: LSP, formatter, debugger | 🔵 planned |
+| 0.0.1 | Lexer, parser, sema, first C99 codegen | ✅ |
+| 0.0.2 | Diagnostics and test foundation | ✅ |
+| 0.0.3 | Production C99 backend, modular engine | ✅ |
+| 0.0.4 | Native C interop (`import`, `extern fn`, `link`, `--compile`), `fn main`, `for` loops, systems types: arrays, slices, pointers, C-layout `struct`/`union`, `asm` | ✅ |
+| 0.1 | Standard library: string methods, validated `math`, `--safe` arithmetic/indexing, binary/hex literals | 🏗️ current |
+| 0.2 | Broader standard library and package manager | 🔵 planned |
+| 0.3 | Concurrency and parallelism | 🔵 planned |
+| 0.4 | Advanced type system | 🔵 planned |
+| 0.5 | Tooling: LSP, formatter, debugger | 🔵 planned |
 | 1.0 | Stability and production readiness | 🔵 planned |
-| 2.0 | Native/LLVM backend, cross-platform, distributed compilation | 🔮 future |
-| 3.0 | Ecosystem: ML, edge and quantum experiments | 🔮 future |
+| 2.0 | Ecosystem: ML, edge and quantum experiments | 🔮 future |
 
 What works now: `put`/`print`/`len`/`str`/`int`/`float`/`assert`/`input`,
 Python-style string methods, native interop via `import "header.h"` +
