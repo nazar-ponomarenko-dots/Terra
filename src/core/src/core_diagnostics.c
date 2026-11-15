@@ -340,9 +340,9 @@ const char *core_get_hint(const char *message) {
     return NULL;
 }
 
-core_located *core_locate(const char *src, core_span span, const char *message) {
-    if (!src) src = "";
-    size_t srclen = strlen(src);
+core_located *core_locate(const char *src, size_t srclen, core_span span,
+                          const char *message) {
+    if (!src) { src = ""; srclen = 0; }
 
     uint32_t line = 1;
     uint32_t col = 1;

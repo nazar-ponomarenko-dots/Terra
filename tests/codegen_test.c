@@ -30,7 +30,7 @@ static void test_basic_generation(void) {
     check(program != NULL, "basic program parses");
     if (program == NULL) return;
 
-    check(tess_sema_check(program, src, "basic.t"), "basic program passes sema");
+    check(tess_sema_check(program, src, strlen(src), "basic.t"), "basic program passes sema");
 
     char *code = c99_codegen_generate(program);
     check(code != NULL, "code generation succeeds");
@@ -53,7 +53,7 @@ static void test_put_string_variable(void) {
     check(program != NULL, "string-variable program parses");
     if (program == NULL) return;
 
-    check(tess_sema_check(program, src, "putvar.t"), "string-variable program passes sema");
+    check(tess_sema_check(program, src, strlen(src), "putvar.t"), "string-variable program passes sema");
 
     char *code = c99_codegen_generate(program);
     check(code != NULL, "code generation succeeds for string variable");
@@ -77,7 +77,7 @@ static void test_string_methods(void) {
     check(program != NULL, "string-method program parses");
     if (program == NULL) return;
 
-    check(tess_sema_check(program, src, "strmeth.t"),
+    check(tess_sema_check(program, src, strlen(src), "strmeth.t"),
           "string-method program passes sema");
 
     char *code = c99_codegen_generate(program);
@@ -105,7 +105,7 @@ static void test_safe_mode(void) {
     check(program != NULL, "safe-mode program parses");
     if (program == NULL) return;
 
-    check(tess_sema_check(program, src, "safe.t"), "safe-mode program passes sema");
+    check(tess_sema_check(program, src, strlen(src), "safe.t"), "safe-mode program passes sema");
 
     char *code = c99_codegen_generate_mode(program, false, true);
     check(code != NULL, "safe-mode code generation succeeds");
@@ -138,7 +138,7 @@ static void test_hex_binary_shift_codegen(void) {
     check(program != NULL, "bit-ops program parses");
     if (program == NULL) return;
 
-    check(tess_sema_check(program, src, "bits.t"),
+    check(tess_sema_check(program, src, strlen(src), "bits.t"),
           "bit-ops program passes sema");
 
     char *code = c99_codegen_generate(program);
@@ -201,7 +201,7 @@ static void test_builtins(void) {
     check(program != NULL, "builtins program parses");
     if (program == NULL) return;
 
-    check(tess_sema_check(program, src, "builtins.t"),
+    check(tess_sema_check(program, src, strlen(src), "builtins.t"),
           "builtins program passes sema");
 
     char *code = c99_codegen_generate(program);
@@ -253,7 +253,7 @@ static void test_init_class_tracking(void) {
     check(program != NULL, "init program parses");
     if (program == NULL) return;
 
-    check(tess_sema_check(program, src, "init.t"),
+    check(tess_sema_check(program, src, strlen(src), "init.t"),
           "init program passes sema");
 
     char *code = c99_codegen_generate(program);
@@ -292,17 +292,188 @@ static void test_functions_and_c99_scopes(void) {
     tess_program *program = parse("functions.t", src);
     check(program != NULL, "function program parses");
     if (program == NULL) return;
-    check(tess_sema_check(program, src, "functions.t"),
+    check(tess_sema_check(program, src, strlen(src), "functions.t"),
           "function program passes sema");
     char *code = c99_codegen_generate(program);
     check(code != NULL, "function program generates");
     if (code != NULL) {
         check(strstr(code, "__auto_type") == NULL,
               "generator emits standard C declarations");
-        check(strstr(code, "static int add(int a, int b);") != NULL,
+        check(strstr(code, "static int64_t add(int64_t a, int64_t b);") != NULL,
               "function prototype is emitted before use");
         check(strstr(code, "long long x = add(2, 3);") != NULL,
               "function result is assigned with an explicit C type");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
+static void test_class_return_types(void) {
+    const char *src =
+        "Node { val: int; get: Node { return Node.new; } }\n"
+        "fn make(): Node { return Node.new; }\n"
+        "let n = Node.new;\n"
+        "let m = n.get();\n"
+        "put(m.val);\n"
+        "let q = make();\n"
+        "put(q.val);\n";
+    tess_program *program = parse("retclass.t", src);
+    check(program != NULL, "class-return program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "retclass.t"),
+          "class-return program passes sema");
+    char *code = c99_codegen_generate(program);
+    check(code != NULL, "class-return program generates");
+    if (code != NULL) {
+        check(strstr(code, "Node* Node_get(Node* self)") != NULL,
+              "method returning a class emits a pointer receiver result");
+        check(strstr(code, "static Node* make(void)") != NULL,
+              "function returning a class emits a pointer result");
+        check(strstr(code, "Node* m = Node_get(n);") != NULL,
+              "class-valued call result is declared as a pointer");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
+static void test_slice_field_codegen(void) {
+    const char *src =
+        "S { data: slice[int]; }\n"
+        "let a = [1, 2, 3];\n"
+        "let s = S.new;\n"
+        "s.data = a[0:2];\n"
+        "put(s.data[1]);\n"
+        "put(len(s.data));\n";
+    tess_program *program = parse("slicefield.t", src);
+    check(program != NULL, "slice-field program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "slicefield.t"),
+          "slice-field program passes sema");
+    char *code = c99_codegen_generate(program);
+    check(code != NULL, "slice-field program generates");
+    if (code != NULL) {
+        check(strstr(code, "((s)->data).data") != NULL,
+              "slice field indexing reads through the field data pointer");
+        check(strstr(code, "((s)->data).len") != NULL,
+              "slice field len() reads the field length");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
+static void test_string_array_codegen(void) {
+    const char *src =
+        "let a = [\"x\", \"y\"];\n"
+        "put(a[1]);\n"
+        "put(len(a));\n";
+    tess_program *program = parse("strarray.t", src);
+    check(program != NULL, "string-array program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "strarray.t"),
+          "string-array program passes sema");
+    char *code = c99_codegen_generate(program);
+    check(code != NULL, "string-array program generates");
+    if (code != NULL) {
+        check(strstr(code, "const char* a[2]") != NULL,
+              "string array literal declares const char* elements");
+        check(strstr(code, "put_str((a)[1])") != NULL,
+              "string array indexing dispatches to put_str");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
+static void test_fixed_array_call_codegen(void) {
+    const char *src =
+        "fn sum(xs: int[3]): int { return xs[0] + xs[1] + xs[2]; }\n"
+        "put(sum([1, 2, 3]));\n"
+        "let a: int[3] = [4, 5, 6];\n"
+        "put(sum(a));\n";
+    tess_program *program = parse("arrparam.t", src);
+    check(program != NULL, "fixed-array parameter program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "arrparam.t"),
+          "fixed-array parameter program passes sema");
+    char *code = c99_codegen_generate(program);
+    check(code != NULL, "fixed-array parameter program generates");
+    if (code != NULL) {
+        check(strstr(code, "int64_t xs[3]") != NULL,
+              "int array parameter uses the same element type as literals");
+        check(strstr(code, "((int64_t[]){1, 2, 3})") != NULL,
+              "array literal argument matches the parameter element type");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
+static void test_binary_array_length_codegen(void) {
+    const char *src = "let a: int[0b11] = [1, 2, 3];\nput(a[2]);\n";
+    tess_program *program = parse("binlen.t", src);
+    check(program != NULL, "binary array-length program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "binlen.t"),
+          "binary array-length program passes sema");
+    char *code = c99_codegen_generate(program);
+    check(code != NULL, "binary array-length program generates");
+    if (code != NULL) {
+        check(strstr(code, "a[3]") != NULL,
+              "binary array length is normalized to decimal");
+        check(strstr(code, "0b") == NULL,
+              "binary prefix never leaks into generated C");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
+static void test_safe_bounds_codegen(void) {
+    const char *src =
+        "let s = \"abc\";\n"
+        "let i = 10;\n"
+        "put(s[i]);\n"
+        "put([1, 2, 3][i]);\n"
+        "struct R { xs: int[3]; }\n"
+        "let r = R { xs: [1, 2, 3] };\n"
+        "put(r.xs[i]);\n"
+        "let a = [1, 2, 3];\n"
+        "let b = a[0:i];\n"
+        "put(len(b));\n";
+    tess_program *program = parse("safebounds.t", src);
+    check(program != NULL, "safe-bounds program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "safebounds.t"),
+          "safe-bounds program passes sema");
+    char *code = c99_codegen_generate_mode(program, false, true);
+    check(code != NULL, "safe-bounds program generates");
+    if (code != NULL) {
+        check(strstr(code, "strlen(s)") != NULL,
+              "safe string indexing bounds-checks with strlen");
+        check(strstr(code, "), 3)") != NULL,
+              "safe array-literal indexing uses the literal length");
+        check(strstr(code, "sizeof((r).xs)") != NULL,
+              "safe struct array-field indexing checks the field length");
+        check(strstr(code, "terra_check_slice") != NULL,
+              "safe slicing checks start, end, and length");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
+static void test_safe_negation_codegen(void) {
+    const char *src =
+        "let x = -9223372036854775807 - 1;\n"
+        "put(-x);\n";
+    tess_program *program = parse("safeneg.t", src);
+    check(program != NULL, "safe-negation program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "safeneg.t"),
+          "safe-negation program passes sema");
+    char *code = c99_codegen_generate_mode(program, false, true);
+    check(code != NULL, "safe-negation program generates");
+    if (code != NULL) {
+        check(strstr(code, "terra_checked_neg(x)") != NULL,
+              "safe unary negation uses the checked helper");
+        check(strstr(code, "long long terra_checked_neg(long long a)") != NULL,
+              "the checked negation helper is emitted");
         free(code);
     }
     tess_program_free(program);
@@ -320,6 +491,13 @@ int main(void) {
     test_init_class_tracking();
     test_small_buffer_rejected();
     test_functions_and_c99_scopes();
+    test_class_return_types();
+    test_slice_field_codegen();
+    test_string_array_codegen();
+    test_fixed_array_call_codegen();
+    test_binary_array_length_codegen();
+    test_safe_bounds_codegen();
+    test_safe_negation_codegen();
 
     if (failures != 0) {
         fprintf(stderr, "%d codegen test(s) failed\n", failures);

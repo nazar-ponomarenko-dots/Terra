@@ -5,6 +5,7 @@
 #include "lexer.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -205,6 +206,8 @@ static char *copy_ident(tess_parser *p, tess_token tok) {
     return name;
 }
 
+static bool parse_int_token(tess_parser *p, tess_token tok, int64_t *out);
+
 static char *parse_type_name(tess_parser *p, const char *message) {
     bool is_volatile = p->cur.kind == TESS_TOK_KW_VOLATILE;
     if (is_volatile) advance(p);
@@ -237,17 +240,33 @@ static char *parse_type_name(tess_parser *p, const char *message) {
             type[n++] = '['; memcpy(type + n, element, en); n += en;
             type[n++] = ']'; type[n] = '\0';
         } else {
-            size_t begin = p->cur.start;
-            if (p->cur.kind != TESS_TOK_INT) {
+            tess_token length_tok = p->cur;
+            if (length_tok.kind != TESS_TOK_INT) {
                 fail_at(p, "fixed array type needs a constant length", p->cur.start, p->cur.end);
                 return NULL;
             }
-            size_t end = p->cur.end;
+            int64_t length = 0;
+            if (!parse_int_token(p, length_tok, &length)) return NULL;
+            /* C has no zero-length arrays, and the declared length must fit
+             * the target's object-size limits. Store a normalized decimal so
+             * binary/hex spellings never leak into the generated C. */
+            if (length <= 0 || length > 2147483647LL) {
+                fail_at(p, "array length is out of range", length_tok.start,
+                        length_tok.end);
+                return NULL;
+            }
             advance(p);
             if (!expect(p, TESS_TOK_RBRACKET, "`]` after array length")) return NULL;
-            size_t dim_len = end - begin;
-            if (n + dim_len + 3 >= cap) return fail_oom(p), NULL;
-            type[n++] = '['; memcpy(type + n, p->src + begin, dim_len); n += dim_len;
+            char digits[32];
+            int dim_len = snprintf(digits, sizeof digits, "%" PRId64, length);
+            if (dim_len <= 0 || (size_t)dim_len >= sizeof digits) {
+                fail_at(p, "array length is out of range", length_tok.start,
+                        length_tok.end);
+                return NULL;
+            }
+            if (n + (size_t)dim_len + 3 >= cap) return fail_oom(p), NULL;
+            type[n++] = '['; memcpy(type + n, digits, (size_t)dim_len);
+            n += (size_t)dim_len;
             type[n++] = ']'; type[n] = '\0';
         }
     }
@@ -883,6 +902,23 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {
                     p->cur.start, p->cur.end);
             return NULL;
         }
+        /* `--compile` passes this as a single `-l<name>` argument. Reject
+         * characters that could select an explicit path (`-l:` / `-l/`),
+         * traverse directories, or inject control bytes. */
+        if (len == 0 || library[0] == '-' || library[0] == '.' ) {
+            fail_at(p, "library name is empty or starts with `-`/`.`",
+                    p->cur.start, p->cur.end);
+            return NULL;
+        }
+        for (size_t i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)library[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '+' || c == '-' || c == '.')) {
+                fail_at(p, "library name contains an unsafe character",
+                        p->cur.start, p->cur.end);
+                return NULL;
+            }
+        }
         advance(p);
         uint32_t end = (uint32_t)p->cur.end;
         if (p->cur.kind == TESS_TOK_SEMI) {
@@ -1495,10 +1531,10 @@ static tess_stmt *parse_fn(tess_parser *p, bool external) {
     return stmt;
 }
 
-static void report_error(const char *src, const char *path, uint32_t start,
-                         uint32_t end, const char *message) {
+static void report_error(const char *src, size_t srclen, const char *path,
+                         uint32_t start, uint32_t end, const char *message) {
     const char *name = path != NULL ? path : "<input>";
-    core_located *at = core_locate(src, (core_span){start, end}, message);
+    core_located *at = core_locate(src, srclen, (core_span){start, end}, message);
     if (at == NULL) {
         fprintf(stderr, "%s: error: %s\n", name, message);
         return;
@@ -1584,7 +1620,7 @@ tess_program *tess_parse(const char *src, size_t len, const char *path) {
     }
 
     if (p.failed) {
-        report_error(source, path, p.err_start, p.err_end, p.message);
+        report_error(source, len, path, p.err_start, p.err_end, p.message);
         tess_program_free(program);
         core_free(source);
         return NULL;

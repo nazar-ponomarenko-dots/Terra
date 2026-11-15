@@ -37,7 +37,8 @@
  *  - `return` with wrong type outside a method body.
  *  - Duplicate class / field / method names.
  */
-bool tess_sema_check(tess_program *program, const char *src, const char *path);
+bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
+                      const char *path);
 
 /* Get inferred type name for an expression (for diagnostics) */
 const char* tess_sema_type_name(tess_expr_kind kind, const char *class_name);

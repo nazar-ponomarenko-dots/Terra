@@ -30,8 +30,11 @@ typedef struct {
     bool windowed;
 } core_located;
 
-/* NULL on allocation failure. Free with core_located_free. */
-core_located *core_locate(const char *src, core_span span, const char *message);
+/* NULL on allocation failure. Free with core_located_free. srclen must cover
+ * the highest span offset; pass the byte length of src (not strlen) so
+ * embedded NUL bytes and non-NUL-terminated buffers stay safe. */
+core_located *core_locate(const char *src, size_t srclen, core_span span,
+                          const char *message);
 void core_located_free(core_located *at);
 
 /* Human-facing multi-line block. NULL on allocation failure. */

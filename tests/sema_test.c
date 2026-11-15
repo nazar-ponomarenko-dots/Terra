@@ -15,9 +15,10 @@ static void check(int cond, const char *what) {
 
 /* Parse and run sema; return true on success. Suppress stderr for error cases. */
 static bool sema_ok(const char *src) {
-    tess_program *p = tess_parse(src, strlen(src), "<test>");
+    size_t n = strlen(src);
+    tess_program *p = tess_parse(src, n, "<test>");
     if (p == NULL) return false;
-    bool ok = tess_sema_check(p, src, "<test>");
+    bool ok = tess_sema_check(p, src, n, "<test>");
     tess_program_free(p);
     return ok;
 }
@@ -29,10 +30,11 @@ static bool sema_err(const char *src) {
     FILE *null = fopen("/dev/null", "w");
     if (null) stderr = null;
 
-    tess_program *p = tess_parse(src, strlen(src), "<test>");
+    size_t n = strlen(src);
+    tess_program *p = tess_parse(src, n, "<test>");
     bool ok = true;
     if (p != NULL) {
-        ok = !tess_sema_check(p, src, "<test>");
+        ok = !tess_sema_check(p, src, n, "<test>");
         tess_program_free(p);
     }
 
@@ -109,6 +111,60 @@ static void test_builtins(void) {
     check(sema_ok("x = len(\"hi\");"),"len() builtin passes");
     check(sema_ok("assert(1);"),      "assert() builtin passes");
     check(sema_ok("x = input();"),    "input() builtin passes");
+}
+
+static void test_builtin_argument_types(void) {
+    check(sema_err("put([1, 2]);\n"),
+          "printing an array literal is rejected");
+    check(sema_err("let a = [1, 2];\nput(a);\n"),
+          "printing an array variable is rejected");
+    check(sema_err("struct P { x: int; }\nlet p = P { x: 1 };\nput(p);\n"),
+          "printing a struct value is rejected");
+    check(sema_err("C { x: int; }\nlet c = C.new;\nput(c);\n"),
+          "printing a class instance is rejected");
+    check(sema_err("let x = 1;\nput(str(&x));\n"),
+          "str(pointer) is rejected");
+    check(sema_err("put(len(1));\n"),
+          "len(integer) is rejected");
+    check(sema_err("assert(\"x\");\n"),
+          "assert(string) is rejected");
+    check(sema_ok("put(null);\n"), "printing null passes");
+    check(sema_ok("let a = [1, 2];\nput(len(a));\n"),
+          "len(array) passes");
+    check(sema_ok("let s = \"hi\";\nput(len(s));\n"),
+          "len(string) passes");
+}
+
+static void test_array_values(void) {
+    check(sema_err("let a: int[3] = [1, 2, 3];\nlet b = a;\n"),
+          "copying a fixed-size array is rejected");
+    check(sema_err("let a: int[3] = [1, 2, 3];\na = [4, 5, 6];\n"),
+          "reassigning a fixed-size array is rejected");
+    check(sema_ok("let a: int[3] = [1, 2, 3];\na[0] = 9;\n"),
+          "assigning a fixed-size array element passes");
+    check(sema_ok("let a: int[0b11] = [1, 2, 3];\n"),
+          "binary array length passes");
+    check(sema_err("let a: int[0] = [1];\n"),
+          "zero length array is rejected");
+    check(sema_err("let a: int[99999999999999999999] = [1];\n"),
+          "overflowing array length is rejected");
+}
+
+static void test_type_name_collisions(void) {
+    check(sema_err("Foo { x: int; }\nfn Foo() {}\n"),
+          "function named like a class is rejected");
+    check(sema_err("struct Foo { x: int; }\nFoo { y: int; }\n"),
+          "class named like a struct is rejected");
+}
+
+static void test_slice_fields(void) {
+    check(sema_ok("S { data: slice[int]; }\n"
+                  "let a = [1, 2, 3];\n"
+                  "let s = S.new;\n"
+                  "s.data = a[0:2];\n"
+                  "put(s.data[1]);\n"
+                  "put(len(s.data));\n"),
+          "indexing and len() on a slice field pass");
 }
 
 static void test_module(void) {
@@ -301,6 +357,10 @@ int main(void) {
     test_nested_scope();
     test_if_else();
     test_builtins();
+    test_builtin_argument_types();
+    test_array_values();
+    test_type_name_collisions();
+    test_slice_fields();
     test_module();
     test_undefined_var();
     test_bad_lvalue();

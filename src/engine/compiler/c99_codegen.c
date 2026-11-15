@@ -318,6 +318,15 @@ static const char *tess_type_to_c(const char *tess_type);
 static const char *expr_element_type(c99_codegen *gen, tess_expr *expr);
 static const char *expr_record_type(c99_codegen *gen, tess_expr *expr);
 static bool expr_is_float_like(c99_codegen *gen, tess_expr *e);
+static const char *member_field_type(c99_codegen *gen, tess_expr *e);
+static const char *slice_object_element_type(c99_codegen *gen,
+                                             tess_expr *object);
+static bool object_is_fixed_array(c99_codegen *gen, tess_expr *e);
+static bool sequence_length_known(c99_codegen *gen, tess_expr *object);
+static void append_sequence_length(c99_codegen *gen, tess_expr *object);
+static int safe_index_bound_kind(c99_codegen *gen, tess_expr *object);
+static void append_safe_index_bound(c99_codegen *gen, tess_expr *object,
+                                    int kind);
 
 static bool array_is_float(c99_codegen *gen, tess_expr *expr) {
     if (expr == NULL || expr->kind != TESS_EXPR_ARRAY) return false;
@@ -326,18 +335,18 @@ static bool array_is_float(c99_codegen *gen, tess_expr *expr) {
     return false;
 }
 
+static bool array_is_string(c99_codegen *gen, tess_expr *expr) {
+    if (expr == NULL || expr->kind != TESS_EXPR_ARRAY ||
+        expr->as.array.count == 0) return false;
+    return expr_is_string_like(gen, expr->as.array.items[0]);
+}
+
 static void append_array_length(c99_codegen *gen, tess_expr *array) {
-    if (array != NULL && array->kind == TESS_EXPR_ARRAY) {
-        append_fprintf(gen, "%zu", array->as.array.count);
-    } else if (array != NULL && array->kind == TESS_EXPR_IDENT &&
-               get_var_class(gen, array->as.ident) != NULL &&
-               strcmp(get_var_class(gen, array->as.ident), "fixedarray") == 0) {
-        append_str(gen, "(sizeof("); c99_codegen_expr(gen, array);
-        append_str(gen, ") / sizeof(("); c99_codegen_expr(gen, array);
-        append_str(gen, ")[0]))");
-    } else {
+    if (!sequence_length_known(gen, array)) {
         gen->failed = true;
+        return;
     }
+    append_sequence_length(gen, array);
 }
 static bool is_float_type_name(const char *name) {
     if (name != NULL && strncmp(name, "volatile ", 9) == 0) name += 9;
@@ -670,7 +679,11 @@ static const char* tess_type_to_c(const char *tess_type) {
     }
     
     if (strcmp(tess_type, "int") == 0) {
-        return "int";
+        /* Terra's `int` is a 64-bit signed integer. Use the fixed-width
+         * spelling so untyped arrays (int64_t[]) and typed declarations use
+         * the same element type at call boundaries. C interop keeps using
+         * c_int/i32 where the C ABI requires 32 bits. */
+        return "int64_t";
     } else if (strcmp(tess_type, "float") == 0 || strcmp(tess_type, "f64") == 0) {
         return "double";
     } else if (strcmp(tess_type, "c_float") == 0) {
@@ -756,6 +769,7 @@ static const char *expr_element_type(c99_codegen *gen, tess_expr *expr) {
     if (expr->kind == TESS_EXPR_ARRAY) return array_is_float(gen, expr) ? "f64" : "i64";
     if (expr->kind == TESS_EXPR_SLICE) return expr_element_type(gen, expr->as.slice.object);
     if (expr->kind == TESS_EXPR_IDENT) type = get_var_element(gen, expr->as.ident);
+    if (expr->kind == TESS_EXPR_MEMBER) type = member_field_type(gen, expr);
     if (expr->kind == TESS_EXPR_INDEX) return expr_element_type(gen, expr->as.index.object);
     if (type == NULL) return "i64";
     if (strncmp(type, "slice:", 6) == 0) type += 6;
@@ -856,10 +870,17 @@ static void append_return_type(c99_codegen *gen, const char *tess_type) {
     size_t base_len = generic_slice ? 5 : (tess_type != NULL ? strcspn(tess_type, "*[") : 0);
     char base[128];
     if (base_len >= sizeof base) base_len = sizeof base - 1;
-    if (tess_type != NULL) memcpy(base, tess_type, base_len);
+    if (tess_type != NULL)     memcpy(base, tess_type, base_len);
     base[base_len] = '\0';
     append_fprintf(gen, "%s%s", is_volatile ? "volatile " : "", tess_type_to_c(base));
     if (tess_type != NULL) {
+        /* Instances of user-defined classes are heap objects. A return type
+         * spelled `Node` must be emitted as `Node*`, exactly like fields and
+         * parameters; otherwise the body returns a pointer into a value
+         * return type and the generated C does not compile. */
+        bool class_return = tess_type[base_len] == '\0' &&
+            !is_builtin_type_name(tess_type) && !is_record_name(gen, base);
+        if (class_return) append_str(gen, "*");
         for (size_t i = base_len; tess_type[i] == '*'; i++) append_str(gen, "*");
         if (!generic_slice && tess_type[base_len] == '[') append_str(gen, "*");
     }
@@ -1027,6 +1048,15 @@ static bool expr_is_string_like(c99_codegen *gen, tess_expr *e) {
             }
             return false;
         }
+        case TESS_EXPR_INDEX: {
+            /* Indexing a string yields a character (int), not a string. Only
+             * arrays/slices whose element type is `str` produce strings. */
+            if (expr_is_string_like(gen, e->as.index.object)) return false;
+            const char *element = expr_element_type(gen, e->as.index.object);
+            return element != NULL &&
+                   (strcmp(element, "str") == 0 ||
+                    strcmp(element, "string") == 0);
+        }
         case TESS_EXPR_TERNARY:
             return expr_is_string_like(gen, e->as.ternary.then_expr) &&
                    expr_is_string_like(gen, e->as.ternary.else_expr);
@@ -1176,7 +1206,154 @@ static const char *expr_class(c99_codegen *gen, tess_expr *e) {
         tess_field *field = find_field(find_class(gen, owner), e->as.member.name);
         return field != NULL ? field->type : NULL;
     }
+    if (e->kind == TESS_EXPR_CALL && e->as.call.callee != NULL) {
+        const char *ret = NULL;
+        if (e->as.call.callee->kind == TESS_EXPR_IDENT)
+            ret = fn_ret_type_name(gen, e->as.call.callee->as.ident);
+        else if (e->as.call.callee->kind == TESS_EXPR_MEMBER)
+            ret = method_ret_type_name(gen, e->as.call.callee->as.member.object,
+                                       e->as.call.callee->as.member.name);
+        if (is_class_name(gen, ret)) return ret;
+    }
     return construction_class(gen, e);
+}
+
+/* Declared Tesseract type of a class or record field access, or NULL. */
+static const char *member_field_type(c99_codegen *gen, tess_expr *e) {
+    if (gen == NULL || e == NULL || e->kind != TESS_EXPR_MEMBER ||
+        e->as.member.object == NULL || e->as.member.name == NULL) return NULL;
+    const char *cls = expr_class(gen, e->as.member.object);
+    if (cls != NULL) {
+        tess_field *field = find_field(find_class(gen, cls), e->as.member.name);
+        if (field != NULL) return field->type;
+    }
+    tess_record *record = find_record(gen,
+        expr_record_type(gen, e->as.member.object));
+    if (record != NULL) {
+        for (size_t i = 0; i < record->field_count; i++) {
+            if (strcmp(record->fields[i].name, e->as.member.name) == 0)
+                return record->fields[i].type;
+        }
+    }
+    return NULL;
+}
+
+/* Element type when `object` evaluates to a slice (variable, class/record
+ * field, or a slice literal), or NULL when it is not a slice. */
+static const char *slice_object_element_type(c99_codegen *gen,
+                                             tess_expr *object) {
+    if (object == NULL) return NULL;
+    if (object->kind == TESS_EXPR_SLICE)
+        return expr_element_type(gen, object);
+    if (object->kind == TESS_EXPR_IDENT) {
+        const char *cls = get_var_class(gen, object->as.ident);
+        if (cls != NULL && strcmp(cls, "terra_slice") == 0) {
+            const char *element = get_var_element(gen, object->as.ident);
+            return element != NULL ? element : "i64";
+        }
+        return NULL;
+    }
+    const char *field_type = member_field_type(gen, object);
+    if (field_type != NULL && strncmp(field_type, "slice[", 6) == 0)
+        return slice_element_decl_type(field_type);
+    return NULL;
+}
+
+/* True for a fixed-size array value whose `sizeof` gives its element count:
+ * an array literal, an untyped/typed local, or a class/record field. */
+static bool object_is_fixed_array(c99_codegen *gen, tess_expr *e) {
+    if (e == NULL) return false;
+    if (e->kind == TESS_EXPR_ARRAY) return true;
+    if (e->kind == TESS_EXPR_IDENT) {
+        const char *cls = get_var_class(gen, e->as.ident);
+        return cls != NULL && strcmp(cls, "fixedarray") == 0;
+    }
+    const char *field_type = member_field_type(gen, e);
+    return field_type != NULL && strchr(field_type, '[') != NULL &&
+           strncmp(field_type, "slice[", 6) != 0;
+}
+
+static bool sequence_length_known(c99_codegen *gen, tess_expr *object) {
+    if (object == NULL) return false;
+    if (object->kind == TESS_EXPR_ARRAY || object->kind == TESS_EXPR_SLICE)
+        return true;
+    if (object->kind == TESS_EXPR_IDENT) {
+        const char *cls = get_var_class(gen, object->as.ident);
+        return cls != NULL &&
+               (strcmp(cls, "fixedarray") == 0 ||
+                strcmp(cls, "terra_slice") == 0);
+    }
+    const char *field_type = member_field_type(gen, object);
+    return field_type != NULL && strchr(field_type, '[') != NULL;
+}
+
+static void append_sequence_length(c99_codegen *gen, tess_expr *object) {
+    if (object == NULL) { gen->failed = true; return; }
+    if (object->kind == TESS_EXPR_ARRAY) {
+        append_fprintf(gen, "%zu", object->as.array.count);
+        return;
+    }
+    if (object->kind == TESS_EXPR_SLICE) {
+        append_str(gen, "("); c99_codegen_expr(gen, object);
+        append_str(gen, ").len");
+        return;
+    }
+    if (object->kind == TESS_EXPR_IDENT) {
+        const char *cls = get_var_class(gen, object->as.ident);
+        if (cls != NULL && strcmp(cls, "terra_slice") == 0) {
+            append_str(gen, "("); c99_codegen_expr(gen, object);
+            append_str(gen, ").len");
+            return;
+        }
+        if (cls != NULL && strcmp(cls, "fixedarray") == 0) {
+            append_str(gen, "(sizeof("); c99_codegen_expr(gen, object);
+            append_str(gen, ") / sizeof(("); c99_codegen_expr(gen, object);
+            append_str(gen, ")[0]))");
+            return;
+        }
+    }
+    const char *field_type = member_field_type(gen, object);
+    if (field_type != NULL && strncmp(field_type, "slice[", 6) == 0) {
+        append_str(gen, "("); c99_codegen_expr(gen, object);
+        append_str(gen, ").len");
+        return;
+    }
+    if (field_type != NULL && strchr(field_type, '[') != NULL) {
+        append_str(gen, "(sizeof("); c99_codegen_expr(gen, object);
+        append_str(gen, ") / sizeof(("); c99_codegen_expr(gen, object);
+        append_str(gen, ")[0]))");
+        return;
+    }
+    gen->failed = true;
+}
+
+/* Which statically-known bound guards indexing into `object`:
+ * 1 = literal count / string byte length, 2 = sizeof array, 3 = strlen. */
+static int safe_index_bound_kind(c99_codegen *gen, tess_expr *object) {
+    if (object == NULL) return 0;
+    if (object->kind == TESS_EXPR_ARRAY || object->kind == TESS_EXPR_STRING)
+        return 1;
+    if (object_is_fixed_array(gen, object)) return 2;
+    if (expr_is_string_like(gen, object)) return 3;
+    return 0;
+}
+
+static void append_safe_index_bound(c99_codegen *gen, tess_expr *object,
+                                    int kind) {
+    if (kind == 1) {
+        if (object->kind == TESS_EXPR_ARRAY) {
+            append_fprintf(gen, "%zu", object->as.array.count);
+        } else {
+            append_fprintf(gen, "%zu", object->as.string.len);
+        }
+    } else if (kind == 2) {
+        append_str(gen, "(long long)(sizeof("); c99_codegen_expr(gen, object);
+        append_str(gen, ") / sizeof(("); c99_codegen_expr(gen, object);
+        append_str(gen, ")[0]))");
+    } else {
+        append_str(gen, "(long long)strlen("); c99_codegen_expr(gen, object);
+        append_str(gen, ")");
+    }
 }
 
 static bool is_field_of_current_class(c99_codegen *gen, const char *name) {
@@ -1250,24 +1427,21 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             break;
         }
         case TESS_EXPR_INDEX: {
-            const char *slice_type = expr->as.index.object != NULL &&
-                expr->as.index.object->kind == TESS_EXPR_IDENT
-                ? get_var_class(gen, expr->as.index.object->as.ident) : NULL;
+            tess_expr *object = expr->as.index.object;
+            const char *slice_element = slice_object_element_type(gen, object);
             /* Bounds checks are emitted as a checked subscript rather than a
              * comma expression so the result stays an lvalue (`&a[i]`,
              * assignments) even in --safe mode. */
-            if ((expr->as.index.object != NULL &&
-                 expr->as.index.object->kind == TESS_EXPR_SLICE) ||
-                (slice_type != NULL && strcmp(slice_type, "terra_slice") == 0)) {
+            if (slice_element != NULL) {
                 append_str(gen, "((");
-                append_str(gen, tess_type_to_c(expr_element_type(gen, expr->as.index.object)));
-                append_str(gen, "*)(("); c99_codegen_expr(gen, expr->as.index.object);
+                append_str(gen, tess_type_to_c(slice_element));
+                append_str(gen, "*)(("); c99_codegen_expr(gen, object);
                 append_str(gen, ").data))[");
                 if (gen->safe) {
                     append_str(gen, "terra_check_index((long long)(");
                     c99_codegen_expr(gen, expr->as.index.index);
                     append_str(gen, "), (long long)(");
-                    c99_codegen_expr(gen, expr->as.index.object);
+                    c99_codegen_expr(gen, object);
                     append_str(gen, ").len)");
                 } else {
                     c99_codegen_expr(gen, expr->as.index.index);
@@ -1275,24 +1449,15 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 append_str(gen, "]");
                 break;
             }
-            bool idx_checked = false;
-            if (gen->safe && expr->as.index.object != NULL &&
-                expr->as.index.object->kind == TESS_EXPR_IDENT &&
-                get_var_class(gen, expr->as.index.object->as.ident) != NULL &&
-                strcmp(get_var_class(gen, expr->as.index.object->as.ident),
-                       "fixedarray") == 0) {
-                idx_checked = true;
-            }
-            append_str(gen, "("); c99_codegen_expr(gen, expr->as.index.object);
+            int bound_kind = gen->safe ? safe_index_bound_kind(gen, object) : 0;
+            append_str(gen, "("); c99_codegen_expr(gen, object);
             append_str(gen, ")[");
-            if (idx_checked) {
+            if (bound_kind != 0) {
                 append_str(gen, "terra_check_index((long long)(");
                 c99_codegen_expr(gen, expr->as.index.index);
-                append_str(gen, "), (long long)(sizeof(");
-                c99_codegen_expr(gen, expr->as.index.object);
-                append_str(gen, ") / sizeof((");
-                c99_codegen_expr(gen, expr->as.index.object);
-                append_str(gen, ")[0])))");
+                append_str(gen, "), ");
+                append_safe_index_bound(gen, object, bound_kind);
+                append_str(gen, ")");
             } else {
                 c99_codegen_expr(gen, expr->as.index.index);
             }
@@ -1300,7 +1465,13 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             break;
         }
         case TESS_EXPR_ARRAY: {
-            append_str(gen, array_is_float(gen, expr) ? "((double[]){" : "((int64_t[]){");
+            append_str(gen, "((");
+            append_str(gen, array_is_float(gen, expr)
+                               ? "double"
+                               : array_is_string(gen, expr)
+                                     ? "const char*"
+                                     : "int64_t");
+            append_str(gen, "[]){");
             for (size_t i = 0; i < expr->as.array.count; i++) {
                 if (i) append_str(gen, ", ");
                 c99_codegen_expr(gen, expr->as.array.items[i]);
@@ -1309,18 +1480,32 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             break;
         }
         case TESS_EXPR_SLICE: {
+            tess_expr *sequence = expr->as.slice.object;
+            bool check_bounds = gen->safe && sequence_length_known(gen, sequence);
+            if (check_bounds) {
+                append_str(gen, "(terra_check_slice((long long)(");
+                if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
+                else append_str(gen, "0");
+                append_str(gen, "), (long long)(");
+                if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
+                else append_sequence_length(gen, sequence);
+                append_str(gen, "), (long long)(");
+                append_sequence_length(gen, sequence);
+                append_str(gen, ")), ");
+            }
             append_str(gen, "((terra_slice){ .data = (void*)&(");
-            c99_codegen_expr(gen, expr->as.slice.object);
+            c99_codegen_expr(gen, sequence);
             append_str(gen, "[");
             if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
             else append_str(gen, "0");
             append_str(gen, "]), .len = (size_t)(");
             if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
-            else append_array_length(gen, expr->as.slice.object);
+            else append_sequence_length(gen, sequence);
             append_str(gen, " - ");
             if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
             else append_str(gen, "0");
             append_str(gen, ") })");
+            if (check_bounds) append_str(gen, ")");
             break;
         }
         case TESS_EXPR_RECORD_INIT: {
@@ -1694,19 +1879,13 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 }
             } else if (call_name != NULL && arg0 != NULL &&
                        strcmp(call_name, "len") == 0 &&
-                       (arg0->kind == TESS_EXPR_SLICE ||
-                        (arg0->kind == TESS_EXPR_IDENT &&
-                         get_var_class(gen, arg0->as.ident) != NULL &&
-                         strcmp(get_var_class(gen, arg0->as.ident), "terra_slice") == 0))) {
+                       slice_object_element_type(gen, arg0) != NULL) {
                 append_str(gen, "("); c99_codegen_expr(gen, arg0);
                 append_str(gen, ").len");
                 break;
             } else if (call_name != NULL && arg0 != NULL &&
                        strcmp(call_name, "len") == 0 &&
-                       (arg0->kind == TESS_EXPR_ARRAY ||
-                        (arg0->kind == TESS_EXPR_IDENT &&
-                         get_var_class(gen, arg0->as.ident) != NULL &&
-                         strcmp(get_var_class(gen, arg0->as.ident), "fixedarray") == 0))) {
+                       object_is_fixed_array(gen, arg0)) {
                 append_array_length(gen, arg0);
                 break;
             } else if (call_name != NULL && arg0 != NULL &&
@@ -1822,6 +2001,18 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             break;
         }
         case TESS_EXPR_UNARY: {
+            if (gen->safe && expr->as.unary.op == TESS_UN_NEG) {
+                const char *operand_type =
+                    expr_type_name(gen, expr->as.unary.operand);
+                if (operand_type != NULL &&
+                    (strcmp(operand_type, "long long") == 0 ||
+                     strcmp(operand_type, "int64_t") == 0)) {
+                    append_str(gen, "terra_checked_neg(");
+                    c99_codegen_expr(gen, expr->as.unary.operand);
+                    append_str(gen, ")");
+                    break;
+                }
+            }
             switch (expr->as.unary.op) {
                 case TESS_UN_NEG: append_str(gen, "-("); break;
                 case TESS_UN_POS: append_str(gen, "+("); break;
@@ -1931,19 +2122,37 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         } else {
                             if (stmt->as.assign.value->kind == TESS_EXPR_ARRAY &&
                                 stmt->as.assign.declared_type == NULL) {
-                                append_fprintf(gen, "%s %s[%zu] ",
-                                    array_is_float(gen, stmt->as.assign.value) ? "double" : "int64_t", name,
+                                const char *element_c =
+                                    array_is_float(gen, stmt->as.assign.value)
+                                        ? "double"
+                                        : array_is_string(gen, stmt->as.assign.value)
+                                              ? "const char*"
+                                              : "int64_t";
+                                append_fprintf(gen, "%s %s[%zu] ", element_c, name,
                                     stmt->as.assign.value->as.array.count);
                                 target_emitted = true;
                                 array_initializer = true;
                             }
                             if (stmt->as.assign.value->kind == TESS_EXPR_CALL &&
-                                stmt->as.assign.value->as.call.callee &&
-                                stmt->as.assign.value->as.call.callee->kind == TESS_EXPR_IDENT) {
-                                const char *ret = fn_ret_type_name(gen,
-                                    stmt->as.assign.value->as.call.callee->as.ident);
+                                stmt->as.assign.value->as.call.callee) {
+                                tess_expr *callee =
+                                    stmt->as.assign.value->as.call.callee;
+                                const char *ret = NULL;
+                                if (callee->kind == TESS_EXPR_IDENT) {
+                                    ret = fn_ret_type_name(gen, callee->as.ident);
+                                } else if (callee->kind == TESS_EXPR_MEMBER) {
+                                    ret = method_ret_type_name(
+                                        gen, callee->as.member.object,
+                                        callee->as.member.name);
+                                }
                                 if (is_record_name(gen, ret))
                                     record_var_class(gen, name, ret);
+                                if (is_class_name(gen, ret)) {
+                                    append_fprintf(gen, "%s* ", ret);
+                                    append_ident(gen, name);
+                                    target_emitted = true;
+                                    record_var_class(gen, name, ret);
+                                }
                             }
                             if (target_emitted) {
                                 /* Fixed local array declarator emitted above. */
@@ -1985,7 +2194,12 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                                            "fixedarray", stmt->as.assign.declared_type);
                     else if (array_initializer)
                         record_var_element(gen, stmt->as.assign.target->as.ident,
-                                           "fixedarray", array_is_float(gen, stmt->as.assign.value) ? "f64" : "i64");
+                                           "fixedarray",
+                                           array_is_float(gen, stmt->as.assign.value)
+                                               ? "f64"
+                                               : array_is_string(gen, stmt->as.assign.value)
+                                                     ? "str"
+                                                     : "i64");
                     if (stmt->as.assign.value->kind == TESS_EXPR_SLICE)
                         record_var_element(gen, stmt->as.assign.target->as.ident,
                                            "terra_slice",
@@ -2579,8 +2793,11 @@ static void c99_codegen_generate_classes(c99_codegen *gen, tess_program *program
 
         tess_class *cls = stmt->as.class_decl;
 
-        // Generate struct definition
-        append_str(gen, "\ntypedef struct ");
+        /* Generate struct body. The forward typedef (emitted above) already
+         * introduced 'typedef struct Foo Foo;'. C11 forbids re-declaring the
+         * same typedef tag, so emit just the struct definition without a
+         * second typedef keyword. */
+        append_str(gen, "\nstruct ");
         append_ident(gen, cls->name);
         append_str(gen, " {\n");
 
@@ -2602,9 +2819,7 @@ static void c99_codegen_generate_classes(c99_codegen *gen, tess_program *program
 
         gen->indent_level--;
         append_indent(gen);
-        append_str(gen, "} ");
-        append_ident(gen, cls->name);
-        append_str(gen, ";\n");
+        append_str(gen, "};\n");
     }
 
     c99_codegen_generate_class_init_helpers(gen, program);
@@ -2836,6 +3051,15 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline long long terra_check_index(long long i, long long n){\n"
             "    if(i < 0 || i >= n) terra_panic(\"index out of range\");\n"
             "    return i;\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline void terra_check_slice(long long start, long long end, long long n){\n"
+            "    if(start < 0 || end < start || end > n) terra_panic(\"slice bounds out of range\");\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_neg(long long a){\n"
+            "    if(a == LLONG_MIN) terra_panic(\"integer overflow\");\n"
+            "    return -a;\n"
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_add(long long a, long long b){\n"

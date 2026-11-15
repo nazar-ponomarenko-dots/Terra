@@ -637,6 +637,15 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                 const char *open = strchr(source, '[');
                 if (open != NULL) {
                     const char *close = strchr(open, ']');
+                    /* `slice[T]` is not an array dimension: indexing it yields
+                     * a T, not another slice. */
+                    if (strncmp(source, "slice[", 6) == 0 && close != NULL) {
+                        size_t n = (size_t)(close - open - 1);
+                        char base[128];
+                        if (n >= sizeof base) n = sizeof base - 1;
+                        memcpy(base, open + 1, n); base[n] = '\0';
+                        return type_from_name(s, base, NULL);
+                    }
                     if (close != NULL && close[1] != '\0') return TYPE_SLICE;
                     size_t n = (size_t)(open - source);
                     char base[128];
@@ -928,6 +937,31 @@ static tess_class *receiver_class(tess_sema *s, tess_expr *obj) {
  * class, so assign-to-declare can remember the variable's type. */
 static tess_class *class_from_construction(tess_sema *s, tess_expr *value) {
     if (value == NULL) return NULL;
+    /* Functions and methods may also produce class instances; remember the
+     * concrete class so member access and method dispatch keep working on the
+     * result variable. */
+    if (value->kind == TESS_EXPR_CALL && value->as.call.callee != NULL) {
+        const char *ret = NULL;
+        if (value->as.call.callee->kind == TESS_EXPR_IDENT) {
+            tess_fn_entry *fn = fn_table_find(
+                &s->fns, NULL, value->as.call.callee->as.ident);
+            if (fn != NULL) ret = fn->ret_type;
+        } else if (value->as.call.callee->kind == TESS_EXPR_MEMBER &&
+                   value->as.call.callee->as.member.object != NULL) {
+            tess_class *owner = receiver_class(
+                s, value->as.call.callee->as.member.object);
+            const char *mname = value->as.call.callee->as.member.name;
+            if (owner != NULL && mname != NULL) {
+                tess_method *m = class_find_method(owner, mname);
+                if (m != NULL) ret = m->ret_type;
+            }
+        }
+        if (ret != NULL) {
+            tess_class *ret_cls = NULL;
+            if (type_from_name(s, ret, &ret_cls) == TYPE_CLASS)
+                return ret_cls;
+        }
+    }
     tess_expr *member = NULL;
     if (value->kind == TESS_EXPR_CALL &&
         value->as.call.callee != NULL &&
@@ -1361,21 +1395,76 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     }
                     
                     /* Type checking for built-in arguments */
+                    const char *builtin_name = callee->as.ident;
                     bool output_builtin =
-                        strcmp(callee->as.ident, "put") == 0 ||
-                        strcmp(callee->as.ident, "print") == 0 ||
-                        strcmp(callee->as.ident, "putln") == 0;
+                        strcmp(builtin_name, "put") == 0 ||
+                        strcmp(builtin_name, "print") == 0 ||
+                        strcmp(builtin_name, "putln") == 0;
                     for (size_t i = 0; i < argc; i++) {
                         tess_expr *arg = e->as.call.args[i];
                         if (arg == NULL) continue;
-                        if (output_builtin &&
-                            receiver_class(s, arg) != NULL) {
-                            char msg[256];
-                            snprintf(msg, sizeof msg,
-                                     "cannot print a class instance (`%s`)",
-                                     callee->as.ident);
-                            report(s, arg->start, arg->end, msg);
-                            return false;
+                        tess_type arg_type = infer_expr_type(s, arg);
+                        bool arg_class = arg_type == TYPE_CLASS ||
+                            receiver_class(s, arg) != NULL ||
+                            class_from_construction(s, arg) != NULL;
+                        bool arg_record = arg_type == TYPE_RECORD ||
+                            record_name_of_expr(s, arg) != NULL;
+                        if (output_builtin) {
+                            if (arg_class) {
+                                char msg[256];
+                                snprintf(msg, sizeof msg,
+                                         "cannot print a class instance (`%s`)",
+                                         builtin_name);
+                                report(s, arg->start, arg->end, msg);
+                                return false;
+                            }
+                            if (arg_type == TYPE_SLICE) {
+                                report(s, arg->start, arg->end,
+                                       "cannot print an array or slice value");
+                                return false;
+                            }
+                            if (arg_type == TYPE_POINTER) {
+                                report(s, arg->start, arg->end,
+                                       "cannot print a pointer value");
+                                return false;
+                            }
+                            if (arg_record) {
+                                report(s, arg->start, arg->end,
+                                       "cannot print a struct or union value");
+                                return false;
+                            }
+                        } else if (strcmp(builtin_name, "len") == 0) {
+                            if (arg_type != TYPE_STR && arg_type != TYPE_SLICE) {
+                                report(s, arg->start, arg->end,
+                                       "`len` expects a string, array, or slice");
+                                return false;
+                            }
+                        } else if (strcmp(builtin_name, "str") == 0) {
+                            if (arg_type != TYPE_STR && arg_type != TYPE_INT &&
+                                arg_type != TYPE_FLOAT && arg_type != TYPE_BOOL) {
+                                report(s, arg->start, arg->end,
+                                       "`str` expects an integer, float, bool, or string");
+                                return false;
+                            }
+                        } else if (strcmp(builtin_name, "int") == 0 ||
+                                   strcmp(builtin_name, "float") == 0) {
+                            if (arg_type != TYPE_STR && arg_type != TYPE_INT &&
+                                arg_type != TYPE_FLOAT && arg_type != TYPE_BOOL) {
+                                char msg[256];
+                                snprintf(msg, sizeof msg,
+                                         "`%s` expects a number or string",
+                                         builtin_name);
+                                report(s, arg->start, arg->end, msg);
+                                return false;
+                            }
+                        } else if (strcmp(builtin_name, "assert") == 0) {
+                            if (arg_type == TYPE_STR || arg_type == TYPE_SLICE ||
+                                arg_type == TYPE_POINTER || arg_class ||
+                                arg_record) {
+                                report(s, arg->start, arg->end,
+                                       "`assert` expects a scalar condition");
+                                return false;
+                            }
                         }
                     }
                 }
@@ -1880,6 +1969,29 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             
             /* Check the value first so its type is known. */
             if (!check_expr(s, value)) return false;
+
+            /* Fixed-size arrays are not first-class values: C cannot copy or
+             * assign them. Treating one as a value silently generated a
+             * scalar initialized from a pointer, so reject it and point at
+             * the slice syntax instead. */
+            const char *value_array = array_type_of_expr(s, value);
+            if (value_array != NULL &&
+                strncmp(value_array, "slice[", 6) != 0) {
+                report(s, value->start, value->end,
+                       "fixed-size arrays cannot be assigned or copied; "
+                       "take a slice with `[start:end]`");
+                return false;
+            }
+            if (target->kind == TESS_EXPR_IDENT) {
+                const char *target_array = array_type_of_expr(s, target);
+                if (target_array != NULL &&
+                    strncmp(target_array, "slice[", 6) != 0) {
+                    report(s, target->start, target->end,
+                           "fixed-size arrays cannot be reassigned; "
+                           "assign to an element or use a slice");
+                    return false;
+                }
+            }
 
             /* A call whose function/method returns nothing has no value to
              * assign; the backend cannot spell it in C either. */
@@ -2410,6 +2522,11 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 report(s, st->start, st->end, "struct and union declarations are only allowed at top level");
                 return false;
             }
+            sym_entry *type_clash = scope_lookup(s->scope, record->name);
+            if (type_clash != NULL && type_clash->kind == SYM_CLASS) {
+                report(s, st->start, st->end, "duplicate type name");
+                return false;
+            }
             for (size_t i = 0; i < s->program->count; i++) {
                 tess_stmt *prior = s->program->items[i];
                 if (prior == st) break;
@@ -2461,6 +2578,19 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             const char *name = st->as.fn.name;
             if (name == NULL) {
                 report(s, st->start, st->end, "function without a name");
+                return false;
+            }
+            /* C has a single ordinary-identifier namespace for functions,
+             * typedefs (classes) and objects. A function named like a class
+             * emitted two incompatible declarations and never compiled. */
+            sym_entry *clash = scope_lookup(s->scope, name);
+            if ((clash != NULL && clash->kind != SYM_VAR) ||
+                record_decl_find(s, name) != NULL) {
+                char msg[256];
+                snprintf(msg, sizeof msg,
+                         "function name `%s` conflicts with an existing type, "
+                         "builtin, or module alias", name);
+                report(s, st->start, st->end, msg);
                 return false;
             }
             if (strcmp(name, "main") == 0) {
@@ -2599,9 +2729,10 @@ bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
         if (st == NULL) continue;
         if (st->kind == TESS_STMT_CLASS) {
             tess_class *cls = st->as.class_decl;
-            if (!scope_define(s.scope, cls->name, SYM_CLASS, TYPE_CLASS, cls, -1, false)) {
+            if (record_decl_find(&s, cls->name) != NULL ||
+                !scope_define(s.scope, cls->name, SYM_CLASS, TYPE_CLASS, cls, -1, false)) {
                 char msg[256];
-                snprintf(msg, sizeof msg, "duplicate class name `%s`",
+                snprintf(msg, sizeof msg, "duplicate type name `%s`",
                          cls->name);
                 report(&s, cls->start, cls->end, msg);
                 break;

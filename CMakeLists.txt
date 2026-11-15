@@ -95,7 +95,7 @@ if(BUILD_TESTING)
     foreach(example class hello_world even_odd matrix_mult linked_classes
                     math_demo test_example.tes system_features record_abi
                     multidim_array string_nul string_methods math_builtins
-                    bitops)
+                    bitops edge_regressions)
         unset(example_expect_len)
         if(example STREQUAL "class")
             set(example_expect "world")
@@ -124,6 +124,8 @@ if(BUILD_TESTING)
             set(example_expect "1024")
         elseif(example STREQUAL "bitops")
             set(example_expect "1024")
+        elseif(example STREQUAL "edge_regressions")
+            set(example_expect "70")
         else()
             set(example_expect "Product")
         endif()
@@ -141,6 +143,19 @@ if(BUILD_TESTING)
                 -DEXPECT=${example_expect}
                 $<$<BOOL:${example_expect_len}>:-DEXPECT_LEN=${example_expect_len}>
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+        )
+        # The same program must build and behave identically with --safe.
+        add_test(
+            NAME e2e_${test_name}_safe
+            COMMAND ${CMAKE_COMMAND}
+                -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                -DCOMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${example_source}
+                -DEXPECT=${example_expect}
+                $<$<BOOL:${example_expect_len}>:-DEXPECT_LEN=${example_expect_len}>
+                -DSAFE_MODE=1
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_safe
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
         )
     endforeach()
@@ -164,6 +179,22 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_safe_panic
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
     )
+
+    # --safe must catch every sequence access: strings, literals, struct
+    # fields, slice fields, slice creation, and overflowing negation.
+    foreach(panic safe_string_panic safe_literal_panic safe_slice_panic
+                  safe_field_panic safe_slice_field_panic safe_neg_panic)
+        add_test(NAME e2e_${panic}
+            COMMAND ${CMAKE_COMMAND}
+                -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                -DCOMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/examples/${panic}.t
+                -DSAFE_MODE=1
+                -DEXPECT_PANIC=1
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${panic}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+        )
+    endforeach()
 endif()
 
 # Install target
