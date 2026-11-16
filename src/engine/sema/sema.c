@@ -179,7 +179,8 @@ static bool safe_library_name(const char *library) {
         unsigned char c = (unsigned char)library[i];
         bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
         bool digit = c >= '0' && c <= '9';
-        if (!(alpha || digit || c == '_' || (i > 0 && (c == '+' || c == '-'))))
+        if (!(alpha || digit || c == '_' || c == '.' ||
+              (i > 0 && (c == '+' || c == '-'))))
             return false;
     }
     return true;

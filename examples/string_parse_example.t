@@ -1,23 +1,17 @@
-// Test examples for string formatting and number parsing with error reporting
-// According to ROADMAP.md line 84-85
+// Parse numbers out of strings: whole strings and substrings produced by
+// substr(), converted with the int() and float() builtins.
+let count_text = "123";
+let count = int(count_text);
+put(count);
 
-// String formatting - already implemented via .format(), .join(), .split()
-let formatted = "value=%lld, rate=%.1f".format(42, 3.14);
-put(formatted);
+let ratio_text = "3.5";
+let ratio = float(ratio_text);
+put(ratio);
 
-let parts = "a,b,c".split(",");
-let joined = "|".join(parts);
-put(joined);
+let label = "port:8080";
+let port_text = label.substr(5, 9);
+put(port_text);
 
-// Number parsing with error reporting (NEW)
-// The new int_from_str_ok and float_from_str_ok functions accept a bool pointer
-// to report success/failure instead of silently returning 0
-
-// Example usage pattern:
-// bool ok;
-// let value = int("42", &ok);  // if ok is false, value should be ignored
-// let pi = float("3.14", &ok);
-
-// For now, we demonstrate the basic silent-zero behavior which will be replaced
-let num = "42".int();
-put(num);
+let port = int(port_text);
+assert(port == 8080);
+put(port);

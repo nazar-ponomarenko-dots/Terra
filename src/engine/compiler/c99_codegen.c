@@ -829,8 +829,8 @@ static bool is_builtin_type_name(const char *tess_type) {
  * Instances of user-defined classes are heap objects, so fields and
  * parameters of class type are pointers.
  */
-static void append_declarator_ex(c99_codegen *gen, const char *tess_type,
-                                 const char *name, bool zero_init) {
+static void append_declarator(c99_codegen *gen, const char *tess_type,
+                              const char *name) {
     bool is_volatile = tess_type != NULL && strncmp(tess_type, "volatile ", 9) == 0;
     if (is_volatile) tess_type += 9;
     bool generic_slice = tess_type != NULL && strncmp(tess_type, "slice[", 6) == 0;
@@ -855,12 +855,6 @@ static void append_declarator_ex(c99_codegen *gen, const char *tess_type,
     } else if (!generic_slice && tess_type != NULL && tess_type[base_len] == '[') {
         append_str(gen, tess_type + base_len);
     }
-    if (zero_init) append_str(gen, " = {0}");
-}
-
-static void append_declarator(c99_codegen *gen, const char *tess_type,
-                              const char *name) {
-    append_declarator_ex(gen, tess_type, name, false);
 }
 
 static void append_return_type(c99_codegen *gen, const char *tess_type) {
