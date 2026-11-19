@@ -1,5 +1,7 @@
 bin/
 build/
+build-asan/
+build-check/
 *.tt
 debug.log
 .qoder/

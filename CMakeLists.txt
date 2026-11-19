@@ -65,6 +65,7 @@ if(BUILD_TESTING)
         src/engine/frontend/lexer.c
         src/engine/frontend/ast.c
         src/engine/frontend/parser.c
+        src/engine/frontend/c_header.c
         src/engine/sema/sema.c
     )
     target_link_libraries(sema_tests core m)
@@ -84,6 +85,7 @@ if(BUILD_TESTING)
         src/engine/frontend/lexer.c
         src/engine/frontend/ast.c
         src/engine/frontend/parser.c
+        src/engine/frontend/c_header.c
         src/engine/sema/sema.c
         src/engine/compiler/c99_codegen.c
     )
@@ -95,7 +97,7 @@ if(BUILD_TESTING)
     foreach(example class hello_world even_odd matrix_mult linked_classes
                     math_demo test_example.tes system_features record_abi
                     multidim_array string_nul string_methods math_builtins
-                    bitops edge_regressions)
+                    bitops edge_regressions auto_import)
         unset(example_expect_len)
         if(example STREQUAL "class")
             set(example_expect "world")
@@ -126,6 +128,8 @@ if(BUILD_TESTING)
             set(example_expect "1024")
         elseif(example STREQUAL "edge_regressions")
             set(example_expect "70")
+        elseif(example STREQUAL "auto_import")
+            set(example_expect "puts imported from stdio.h")
         else()
             set(example_expect "Product")
         endif()

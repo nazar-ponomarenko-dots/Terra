@@ -56,9 +56,11 @@ Hello there!
 | 2.0 | Ecosystem: ML, edge and quantum experiments | 🔮 future |
 
 What works now: `put`/`print`/`len`/`str`/`int`/`float`/`assert`/`input`,
-Python-style string methods, native interop via `import "header.h"` +
-`extern fn` (see [c_import.t](examples/c_import.t) and
-[c_file.t](examples/c_file.t)), and freestanding objects via `--freestanding`.
+Python-style string methods, native interop via `import "header.h"` with
+automatic prototype parsing (functions become callable without `extern fn`,
+see [auto_import.t](examples/auto_import.t), [c_import.t](examples/c_import.t)
+and [c_file.t](examples/c_file.t)), and freestanding objects via
+`--freestanding`.
 File-based Tesseract module imports remain unsupported; executable builds are
 POSIX-only, while C source generation works on all supported platforms.
 

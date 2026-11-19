@@ -1,5 +1,6 @@
 #include "sema.h"
 
+#include "../frontend/c_header.h"
 #include "core_alloc.h"
 #include "core_diagnostics.h"
 
@@ -314,6 +315,8 @@ typedef struct {
     /* Imported module aliases: local alias -> module key. */
     tess_module_table modules;
     tess_fn_table fns;
+    /* Prototypes parsed from imported C headers (`import "x.h"`). */
+    tess_c_header_set header_fns;
 } tess_sema;
 
 static tess_type type_from_name(tess_sema *s, const char *name,
@@ -2500,6 +2503,54 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                        "out of memory while declaring module");
                 return false;
             }
+            /* Auto-import: parse the header's prototypes so its functions
+             * are callable without manual `extern fn` declarations. The
+             * included header remains the ABI source of truth in the
+             * generated C; the parsed names only admit calls at compile
+             * time, and a user declaration always wins over a parsed one. */
+            if (path != NULL && strcmp(module_key, "c") == 0) {
+                tess_c_header_status header_status =
+                    tess_c_header_scan(path, &s->header_fns);
+                if (header_status == TESS_C_HEADER_NOT_FOUND ||
+                    header_status == TESS_C_HEADER_ERROR) {
+                    char msg[256];
+                    snprintf(msg, sizeof msg,
+                             header_status == TESS_C_HEADER_NOT_FOUND
+                                 ? "cannot find C header `%s` in the system include paths"
+                                 : "out of memory while parsing C header `%s`",
+                             path);
+                    report(s, st->start, st->end, msg);
+                    return false;
+                }
+                for (size_t i = 0; i < s->header_fns.fn_count; i++) {
+                    tess_c_header_fn *hfn = &s->header_fns.fns[i];
+                    if (fn_table_find(&s->fns, NULL, hfn->name) != NULL)
+                        continue;
+                    tess_param *params = NULL;
+                    if (hfn->param_count != 0) {
+                        params = core_alloc(hfn->param_count * sizeof *params);
+                        if (params == NULL) {
+                            report(s, st->start, st->end,
+                                   "out of memory while declaring an imported function");
+                            return false;
+                        }
+                        for (size_t j = 0; j < hfn->param_count; j++) {
+                            params[j].name = NULL;
+                            params[j].type = hfn->param_types[j];
+                        }
+                    }
+                    bool added = fn_table_add(&s->fns, NULL, hfn->name,
+                                              hfn->ret_type, params,
+                                              hfn->param_count,
+                                              hfn->variadic);
+                    core_free(params);
+                    if (!added) {
+                        report(s, st->start, st->end,
+                               "out of memory while declaring an imported function");
+                        return false;
+                    }
+                }
+            }
             if (alias != NULL) {
                 sym_entry *existing = scope_lookup_own(s->scope, alias);
                 if (existing != NULL) {
@@ -2769,5 +2820,6 @@ bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
     pop_scope(&s);
     module_table_destroy(&s.modules);
     fn_table_destroy(&s.fns);
+    tess_c_header_set_free(&s.header_fns);
     return ok;
 }

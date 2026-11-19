@@ -102,6 +102,12 @@ Each phase builds upon the previous one while maintaining API/ABI stability.
 - [x] Add loop-scoped `break;` and `continue;` with semantic validation.
 - [x] Add top-level `link "library";` metadata and a shell-free executable
   build mode that passes library names to the C linker.
+- [x] Auto-import C headers: `import "header.h"` parses the header's
+  prototypes (comments, strings, preprocessor lines and braced blocks are
+  stripped; bounded recursive include scan with `TERRA_INCLUDE_PATH` support)
+  so imported functions are callable without manual `extern fn`, while the
+  included header remains the ABI source of truth. Macro-generated
+  declarations (e.g. math.h) are not discovered.
 - [ ] Add typed `extern` declarations for C APIs that do not provide headers or
   need narrower language-level types.
 - [ ] Expand application primitives (collections, iteration, modules, and a
