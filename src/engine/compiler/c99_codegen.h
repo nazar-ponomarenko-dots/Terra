@@ -30,7 +30,7 @@ typedef struct {
     size_t module_alias_count;
     size_t module_alias_cap;
     const char *module;        // Module key when generating an imported module
-    unsigned runtime_used;     // Bitmask of runtime helpers the output references
+    unsigned long long runtime_used; // Bitmask of runtime helpers the output references
     bool in_function;          // Currently inside a top-level fn or method body
     bool fn_returns_void;      // The function being generated returns no value
     bool freestanding;

@@ -860,7 +860,9 @@ static void roots_add_discovered(include_roots *roots) {
             while ((mid = readdir(inner)) != NULL &&
                    roots->count < TESS_C_HEADER_MAX_ROOTS) {
                 if (mid->d_name[0] == '.') continue;
-                char path[512];
+                /* Worst case: inner_path (511) + '/' + d_name (255)
+                 * + "/include" (8) + NUL = 776, so no truncation. */
+                char path[776];
                 snprintf(path, sizeof path, "%s/%s/include",
                          inner_path, mid->d_name);
                 roots_add_existing(roots, path);

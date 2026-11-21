@@ -75,6 +75,7 @@ static const str_method_entry str_methods[] = {
     {"reverse",     0, TYPE_STR,  false, false},
     {"repeat",      1, TYPE_STR,  false, true },
     {"substr",      2, TYPE_STR,  false, true },
+    {"split",       1, TYPE_SLICE, true, false},
 };
 
 static const str_method_entry *str_method_lookup(const char *name) {
@@ -586,6 +587,12 @@ static const char *record_name_of_expr(tess_sema *s, tess_expr *e) {
 
 static const char *array_type_of_expr(tess_sema *s, tess_expr *e) {
     if (e == NULL) return NULL;
+    /* `s.split(sep)` yields a string slice: indexing it produces strings. */
+    if (e->kind == TESS_EXPR_CALL && e->as.call.callee != NULL &&
+        e->as.call.callee->kind == TESS_EXPR_MEMBER &&
+        e->as.call.callee->as.member.name != NULL &&
+        strcmp(e->as.call.callee->as.member.name, "split") == 0)
+        return "slice[str]";
     if (e->kind == TESS_EXPR_IDENT) {
         sym_entry *sym = scope_lookup(s->scope, e->as.ident);
         return sym != NULL ? sym->array_type : NULL;
@@ -718,6 +725,9 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                     if (strcmp(name, "float") == 0) return TYPE_FLOAT;
                     if (strcmp(name, "len") == 0) return TYPE_INT;
                     if (strcmp(name, "input") == 0) return TYPE_STR;
+                    if (strcmp(name, "join") == 0) return TYPE_STR;
+                    if (strcmp(name, "int_from_str") == 0 ||
+                        strcmp(name, "float_from_str") == 0) return TYPE_BOOL;
                 }
             } else if (e->as.call.callee->kind == TESS_EXPR_MEMBER &&
                        e->as.call.callee->as.member.object != NULL) {
@@ -1469,6 +1479,32 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                                        "`assert` expects a scalar condition");
                                 return false;
                             }
+                        } else if (strcmp(builtin_name, "join") == 0) {
+                            if (!i && arg_type != TYPE_SLICE) {
+                                report(s, arg->start, arg->end,
+                                       "`join` expects a slice of strings as its first argument");
+                                return false;
+                            }
+                            if (i && arg_type != TYPE_STR) {
+                                report(s, arg->start, arg->end,
+                                       "`join` expects a string separator as its second argument");
+                                return false;
+                            }
+                        } else if (strcmp(builtin_name, "int_from_str") == 0 ||
+                                   strcmp(builtin_name, "float_from_str") == 0) {
+                            if (!i && arg_type != TYPE_STR) {
+                                char msg[256];
+                                snprintf(msg, sizeof msg,
+                                         "`%s` expects a string as its first argument",
+                                         builtin_name);
+                                report(s, arg->start, arg->end, msg);
+                                return false;
+                            }
+                            if (i && arg_type != TYPE_POINTER) {
+                                report(s, arg->start, arg->end,
+                                       "`int_from_str`/`float_from_str` expect an out-pointer as their second argument");
+                                return false;
+                            }
                         }
                     }
                 }
@@ -2081,6 +2117,16 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         strncmp(st->as.assign.declared_type, "slice[", 6) != 0)
                         scope_lookup_own(s->scope, target->as.ident)->array_type =
                             st->as.assign.declared_type;
+                    else if (value->kind == TESS_EXPR_CALL &&
+                             value->as.call.callee != NULL &&
+                             value->as.call.callee->kind == TESS_EXPR_MEMBER &&
+                             value->as.call.callee->as.member.name != NULL &&
+                             strcmp(value->as.call.callee->as.member.name,
+                                    "split") == 0) {
+                        sym_entry *sym =
+                            scope_lookup_own(s->scope, target->as.ident);
+                        if (sym != NULL) sym->array_type = "slice[str]";
+                    }
                 } else if (visible == NULL || visible->kind != SYM_VAR) {
                     tess_type var_type = infer_expr_type(s, value);
                     tess_class *var_cls = NULL;
@@ -2099,6 +2145,16 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     const char *record_name = record_name_of_expr(s, value);
                     if (record_name != NULL)
                         scope_lookup_own(s->scope, target->as.ident)->record_name = record_name;
+                    if (value->kind == TESS_EXPR_CALL &&
+                        value->as.call.callee != NULL &&
+                        value->as.call.callee->kind == TESS_EXPR_MEMBER &&
+                        value->as.call.callee->as.member.name != NULL &&
+                        strcmp(value->as.call.callee->as.member.name,
+                               "split") == 0) {
+                        sym_entry *sym =
+                            scope_lookup_own(s->scope, target->as.ident);
+                        if (sym != NULL) sym->array_type = "slice[str]";
+                    }
                 } else {
                     /* Existing variable: enforce assignment compatibility. */
                     tess_type target_type = infer_expr_type(s, target);
@@ -2761,7 +2817,10 @@ bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
         scope_define(s.scope, "float",  SYM_BUILTIN, TYPE_FLOAT, NULL, 1, false) &&
         scope_define(s.scope, "print",  SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
         scope_define(s.scope, "input",  SYM_BUILTIN, TYPE_STR, NULL, 0, false) &&
-        scope_define(s.scope, "putln",  SYM_BUILTIN, TYPE_NULL, NULL, 1, false);
+        scope_define(s.scope, "putln",  SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
+        scope_define(s.scope, "join",   SYM_BUILTIN, TYPE_STR, NULL, 2, false) &&
+        scope_define(s.scope, "int_from_str",   SYM_BUILTIN, TYPE_BOOL, NULL, 2, false) &&
+        scope_define(s.scope, "float_from_str", SYM_BUILTIN, TYPE_BOOL, NULL, 2, false);
 
     /* Built-in native modules available for `import`. */
     const char *native_modules[] = {"math", "c", "std", "libc"};

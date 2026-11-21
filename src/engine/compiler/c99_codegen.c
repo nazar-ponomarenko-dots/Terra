@@ -9,37 +9,41 @@
 /* Runtime helpers referenced by the generated program. Bits are set at
  * emission time, when the argument types are already known, and the runtime
  * block is built from this mask after the program body is generated. */
-enum {
-    RT_PUT_INT    = 1u << 0,
-    RT_PUT_FLOAT  = 1u << 1,
-    RT_PUT_STR    = 1u << 2,
-    RT_CONCAT     = 1u << 3,
-    RT_LEN        = 1u << 4,
-    RT_STR_INT    = 1u << 5,
-    RT_STR_FLOAT  = 1u << 6,
-    RT_INT_FLOAT  = 1u << 7,
-    RT_INT_STR    = 1u << 8,
-    RT_FLOAT_INT  = 1u << 9,
-    RT_FLOAT_STR  = 1u << 10,
-    RT_ASSERT     = 1u << 11,
-    RT_INPUT      = 1u << 12,
-    RT_PUT_LEN    = 1u << 13,
-    RT_STR_AT     = 1u << 14,
-    RT_STR_FIND   = 1u << 15,
-    RT_STR_COUNT  = 1u << 16,
-    RT_STR_CONTAINS = 1u << 17,
-    RT_STR_STARTS = 1u << 18,
-    RT_STR_ENDS   = 1u << 19,
-    RT_STR_ISEMPTY = 1u << 20,
-    RT_STR_UPPER  = 1u << 21,
-    RT_STR_LOWER  = 1u << 22,
-    RT_STR_TRIM   = 1u << 23,
-    RT_STR_REPLACE = 1u << 24,
-    RT_STR_REVERSE = 1u << 25,
-    RT_STR_REPEAT = 1u << 26,
-    RT_STR_SUBSTR = 1u << 27,
-    RT_PANIC      = 1u << 28
-};
+/* Runtime helper bitmask. `#define`s (not an enum) so bits above 31 stay
+ * well-defined; the mask is stored as unsigned long long. */
+#define RT_PUT_INT    (1ull << 0)
+#define RT_PUT_FLOAT  (1ull << 1)
+#define RT_PUT_STR    (1ull << 2)
+#define RT_CONCAT     (1ull << 3)
+#define RT_LEN        (1ull << 4)
+#define RT_STR_INT    (1ull << 5)
+#define RT_STR_FLOAT  (1ull << 6)
+#define RT_INT_FLOAT  (1ull << 7)
+#define RT_INT_STR    (1ull << 8)
+#define RT_FLOAT_INT  (1ull << 9)
+#define RT_FLOAT_STR  (1ull << 10)
+#define RT_ASSERT     (1ull << 11)
+#define RT_INPUT      (1ull << 12)
+#define RT_PUT_LEN    (1ull << 13)
+#define RT_STR_AT     (1ull << 14)
+#define RT_STR_FIND   (1ull << 15)
+#define RT_STR_COUNT  (1ull << 16)
+#define RT_STR_CONTAINS (1ull << 17)
+#define RT_STR_STARTS (1ull << 18)
+#define RT_STR_ENDS   (1ull << 19)
+#define RT_STR_ISEMPTY (1ull << 20)
+#define RT_STR_UPPER  (1ull << 21)
+#define RT_STR_LOWER  (1ull << 22)
+#define RT_STR_TRIM   (1ull << 23)
+#define RT_STR_REPLACE (1ull << 24)
+#define RT_STR_REVERSE (1ull << 25)
+#define RT_STR_REPEAT (1ull << 26)
+#define RT_STR_SUBSTR (1ull << 27)
+#define RT_PANIC      (1ull << 28)
+#define RT_STR_SPLIT  (1ull << 29)
+#define RT_STR_JOIN   (1ull << 30)
+#define RT_INT_TRY_STR  (1ull << 31)
+#define RT_FLOAT_TRY_STR (1ull << 32)
 
 /* Builtin string methods, dispatched as `receiver.method(args)` calls on
  * string receivers. `helper` is the emitted C function; `ret_str` marks
@@ -48,7 +52,7 @@ enum {
 typedef struct {
     const char *name;
     const char *helper;
-    unsigned flag;
+    unsigned long long flag;
     bool ret_str;
 } c99_str_method;
 
@@ -70,6 +74,9 @@ static const c99_str_method c99_str_methods[] = {
     {"reverse",     "terra_str_reverse",   RT_STR_REVERSE,   true},
     {"repeat",      "terra_str_repeat",    RT_STR_REPEAT,    true},
     {"substr",      "terra_str_substr",    RT_STR_SUBSTR,    true},
+    /* split returns a slice of strings, not a string value, so chains
+     * through it dispatch as slice expressions. */
+    {"split",       "terra_str_split",     RT_STR_SPLIT,     false},
 };
 
 static const c99_str_method *c99_str_method_lookup(const char *name) {
@@ -406,8 +413,12 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             if (expr->as.call.callee &&
                 expr->as.call.callee->kind == TESS_EXPR_IDENT) {
                 const char *name = expr->as.call.callee->as.ident;
-                if (strcmp(name, "str") == 0 || strcmp(name, "input") == 0)
+                if (strcmp(name, "str") == 0 || strcmp(name, "input") == 0 ||
+                    strcmp(name, "join") == 0)
                     return "const char*";
+                if (strcmp(name, "int_from_str") == 0 ||
+                    strcmp(name, "float_from_str") == 0)
+                    return "int";
                 if (strcmp(name, "float") == 0) return "double";
                 const char *ret = fn_ret_type_name(gen, name);
                 if (ret != NULL) {
@@ -425,6 +436,7 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                 const c99_str_method *sm = c99_str_method_lookup(
                     expr->as.call.callee->as.member.name);
                 if (sm != NULL) {
+                    if (sm->flag == RT_STR_SPLIT) return "terra_slice";
                     if (sm->ret_str) return "const char*";
                     return (sm->flag == RT_LEN || sm->flag == RT_STR_FIND ||
                             sm->flag == RT_STR_COUNT)
@@ -1014,7 +1026,8 @@ static bool expr_is_string_like(c99_codegen *gen, tess_expr *e) {
         case TESS_EXPR_CALL: {
             if (e->as.call.callee && e->as.call.callee->kind == TESS_EXPR_IDENT) {
                 const char *name = e->as.call.callee->as.ident;
-                if (strcmp(name, "str") == 0 || strcmp(name, "input") == 0) {
+                if (strcmp(name, "str") == 0 || strcmp(name, "input") == 0 ||
+                    strcmp(name, "join") == 0) {
                     return true;
                 }
                 const char *ret = fn_ret_type_name(gen, name);
@@ -1895,6 +1908,55 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 gen->runtime_used |= RT_INPUT;
                 append_str(gen, "terra_input()");
                 break;
+            } else if (call_name != NULL &&
+                       strcmp(call_name, "join") == 0 &&
+                       expr->as.call.arg_count == 2) {
+                if (gen->freestanding) {
+                    gen->failed = true;
+                    append_str(gen, "/* FREESTANDING_UNSUPPORTED */");
+                    break;
+                }
+                gen->runtime_used |= RT_STR_JOIN;
+                tess_expr *join_arg = expr->as.call.args[0];
+                const char *join_arg_type =
+                    join_arg != NULL ? expr_type_name(gen, join_arg) : NULL;
+                if (join_arg_type != NULL &&
+                    strcmp(join_arg_type, "terra_slice") == 0) {
+                    append_str(gen, "terra_str_join(");
+                    c99_codegen_expr(gen, join_arg);
+                    append_str(gen, ", ");
+                    c99_codegen_expr(gen, expr->as.call.args[1]);
+                    append_str(gen, ")");
+                    break;
+                }
+                /* A plain string array decays to a bare pointer at the call
+                 * boundary; wrap it with its compile-time length so the
+                 * helper receives a fully formed terra_slice. */
+                append_str(gen,
+                           "terra_str_join((terra_slice){ .data = (void*)(");
+                c99_codegen_expr(gen, join_arg);
+                append_str(gen, "), .len = (size_t)(");
+                append_sequence_length(gen, join_arg);
+                append_str(gen, ") }, ");
+                c99_codegen_expr(gen, expr->as.call.args[1]);
+                append_str(gen, ")");
+                break;
+            } else if (call_name != NULL &&
+                       (strcmp(call_name, "int_from_str") == 0 ||
+                        strcmp(call_name, "float_from_str") == 0) &&
+                       expr->as.call.arg_count == 2) {
+                if (gen->freestanding) {
+                    gen->failed = true;
+                    append_str(gen, "/* FREESTANDING_UNSUPPORTED */");
+                    break;
+                }
+                if (strcmp(call_name, "int_from_str") == 0) {
+                    gen->runtime_used |= RT_INT_TRY_STR;
+                    append_str(gen, "terra_int_try_from_str");
+                } else {
+                    gen->runtime_used |= RT_FLOAT_TRY_STR;
+                    append_str(gen, "terra_float_try_from_str");
+                }
             } else {
                 c99_codegen_expr(gen, expr->as.call.callee);
             }
@@ -2223,6 +2285,18 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     expr_is_string_like(gen, stmt->as.assign.value)) {
                     record_var_class(gen, stmt->as.assign.target->as.ident, "str");
                 }
+                /* `split` yields a slice of strings: track the variable as a
+                 * string slice so indexing and len() dispatch correctly. */
+                if (stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
+                    stmt->as.assign.value->kind == TESS_EXPR_CALL &&
+                    stmt->as.assign.value->as.call.callee != NULL &&
+                    stmt->as.assign.value->as.call.callee->kind == TESS_EXPR_MEMBER &&
+                    stmt->as.assign.value->as.call.callee->as.member.name != NULL &&
+                    strcmp(stmt->as.assign.value->as.call.callee->as.member.name,
+                           "split") == 0) {
+                    record_var_element(gen, stmt->as.assign.target->as.ident,
+                                       "terra_slice", "str");
+                }
                 if (stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
                     stmt->as.assign.value->kind == TESS_EXPR_SLICE) {
                     record_var_class(gen, stmt->as.assign.target->as.ident, "terra_slice");
@@ -2250,7 +2324,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     stmt->as.assign.value->as.call.callee &&
                     stmt->as.assign.value->as.call.callee->kind == TESS_EXPR_IDENT) {
                     const char *fn = stmt->as.assign.value->as.call.callee->as.ident;
-                    if (strcmp(fn, "str") == 0 || strcmp(fn, "input") == 0) {
+                    if (strcmp(fn, "str") == 0 || strcmp(fn, "input") == 0 ||
+                        strcmp(fn, "join") == 0) {
                         record_var_class(gen, stmt->as.assign.target->as.ident, "str");
                     } else if (strcmp(fn, "float") == 0) {
                         record_var_class(gen, stmt->as.assign.target->as.ident, "float");
@@ -3271,6 +3346,64 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    return r;\n"
             "}\n");
     }
+    if (gen->runtime_used & RT_STR_SPLIT) {
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static terra_slice terra_str_split(const char* s, const char* sep){\n"
+            "    if(!s) s=\"\"; if(!sep) sep=\"\";\n"
+            "    size_t ls=strlen(s), lp=strlen(sep);\n"
+            "    size_t count=1;\n"
+            "    if(lp > 0){\n"
+            "        size_t c=0; const char* p=s;\n"
+            "        while((p=strstr(p, sep)) != NULL){ c++; p += lp; }\n"
+            "        count = c + 1;\n"
+            "    }\n"
+            "    if(count > (SIZE_MAX / sizeof(char*))){ return (terra_slice){0}; }\n"
+            "    char** out=(char**)malloc(count * sizeof(char*));\n"
+            "    if(!out) return (terra_slice){0};\n"
+            "    size_t idx=0; const char* p=s;\n"
+            "    for(;;){\n"
+            "        const char* hit = (lp > 0) ? strstr(p, sep) : NULL;\n"
+            "        size_t n = hit ? (size_t)(hit - p) : strlen(p);\n"
+            "        out[idx]=(char*)malloc(n + 1);\n"
+            "        if(!out[idx]) return (terra_slice){0};\n"
+            "        memcpy(out[idx], p, n); out[idx][n]='\\0';\n"
+            "        idx++;\n"
+            "        if(!hit) break;\n"
+            "        p = hit + lp;\n"
+            "    }\n"
+            "    return (terra_slice){ .data = out, .len = count };\n"
+            "}\n");
+    }
+    if (gen->runtime_used & RT_STR_JOIN) {
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline char* terra_str_join(terra_slice parts, const char* sep){\n"
+            "    if(!sep) sep=\"\";\n"
+            "    size_t n=parts.len, ls=strlen(sep);\n"
+            "    if(!parts.data && n != 0) return NULL;\n"
+            "    size_t total=1;\n"
+            "    for(size_t i=0; i<n; i++){\n"
+            "        const char* p=((char**)parts.data)[i]; if(!p) p=\"\";\n"
+            "        size_t lp=strlen(p);\n"
+            "        if(lp > SIZE_MAX - total) return NULL;\n"
+            "        total += lp;\n"
+            "        if(i + 1 < n){\n"
+            "            if(ls > SIZE_MAX - total) return NULL;\n"
+            "            total += ls;\n"
+            "        }\n"
+            "    }\n"
+            "    char* r=(char*)malloc(total);\n"
+            "    if(!r) return NULL;\n"
+            "    char* w=r;\n"
+            "    for(size_t i=0; i<n; i++){\n"
+            "        if(i) { memcpy(w, sep, ls); w += ls; }\n"
+            "        const char* p=((char**)parts.data)[i]; if(!p) p=\"\";\n"
+            "        size_t lp=strlen(p);\n"
+            "        memcpy(w, p, lp); w += lp;\n"
+            "    }\n"
+            "    *w='\\0';\n"
+            "    return r;\n"
+            "}\n");
+    }
     if (gen->runtime_used & RT_PUT_LEN) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void put_len(const char* s, size_t n){ if(s) fwrite(s, 1, n, stdout); putchar('\\n'); }\n");
@@ -3319,6 +3452,26 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
     if (gen->runtime_used & RT_FLOAT_STR) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline double terra_float_from_str(const char* s){ if(!s) return 0.0; errno=0; char* end=NULL; double v=strtod(s,&end); return (end==s || errno==ERANGE) ? 0.0 : v; }\n");
+    }
+    if (gen->runtime_used & RT_INT_TRY_STR) {
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline int terra_int_try_from_str(const char* s, int64_t* out){\n"
+            "    if(!s || !out) return 0;\n"
+            "    errno=0; char* end=NULL;\n"
+            "    int64_t v=strtoll(s,&end,10);\n"
+            "    if(end == s || *end != '\\0' || errno == ERANGE) return 0;\n"
+            "    *out=v; return 1;\n"
+            "}\n");
+    }
+    if (gen->runtime_used & RT_FLOAT_TRY_STR) {
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline int terra_float_try_from_str(const char* s, double* out){\n"
+            "    if(!s || !out) return 0;\n"
+            "    errno=0; char* end=NULL;\n"
+            "    double v=strtod(s,&end);\n"
+            "    if(end == s || *end != '\\0' || errno == ERANGE) return 0;\n"
+            "    *out=v; return 1;\n"
+            "}\n");
     }
     if (gen->runtime_used & RT_ASSERT) {
         append_str(gen,
