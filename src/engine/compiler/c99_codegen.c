@@ -877,6 +877,9 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             if (expr->as.binary.op == TESS_BIN_ADD && expr->as.binary.rhs != NULL &&
                 rhs_type != NULL && strcmp(rhs_type, "ptr") == 0)
                 return expr_type_name(gen, expr->as.binary.rhs);
+            if (expr->as.binary.op == TESS_BIN_SHL ||
+                expr->as.binary.op == TESS_BIN_SHR)
+                return expr_type_name(gen, expr->as.binary.lhs);
             const char *left_name = expr_type_name(gen, expr->as.binary.lhs);
             const char *right_name = expr_type_name(gen, expr->as.binary.rhs);
             unsigned left_rank = signed_integer_rank(left_name);
