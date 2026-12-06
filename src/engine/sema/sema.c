@@ -628,6 +628,23 @@ static const char *array_type_of_expr(tess_sema *s, tess_expr *e) {
         e->as.call.callee->as.member.name != NULL &&
         strcmp(e->as.call.callee->as.member.name, "split") == 0)
         return "slice[str]";
+    if (e->kind == TESS_EXPR_CALL && e->as.call.callee != NULL) {
+        tess_expr *callee = e->as.call.callee;
+        if (callee->kind == TESS_EXPR_IDENT) {
+            tess_fn_entry *fn = fn_table_find(&s->fns, NULL,
+                                               callee->as.ident);
+            if (fn != NULL && fn->ret_type != NULL &&
+                strncmp(fn->ret_type, "slice[", 6) == 0)
+                return fn->ret_type;
+        } else if (callee->kind == TESS_EXPR_MEMBER) {
+            tess_class *cls = receiver_class(s, callee->as.member.object);
+            tess_method *method = cls != NULL
+                ? class_find_method(cls, callee->as.member.name) : NULL;
+            if (method != NULL && method->ret_type != NULL &&
+                strncmp(method->ret_type, "slice[", 6) == 0)
+                return method->ret_type;
+        }
+    }
     if (e->kind == TESS_EXPR_IDENT) {
         sym_entry *sym = scope_lookup(s->scope, e->as.ident);
         return sym != NULL ? sym->array_type : NULL;
