@@ -369,6 +369,155 @@ static bool is_pointer_type_name(const char *name) {
         strcmp(name, "None") == 0);
 }
 
+static bool is_unsigned_integer_type_name(const char *name) {
+    if (name == NULL) return false;
+    if (strncmp(name, "volatile ", 9) == 0) name += 9;
+    static const char *const names[] = {
+        "u8", "u16", "u32", "u64", "usize", "size_t", "c_uchar",
+        "c_ushort", "c_uint", "c_ulong", "c_ulonglong"
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (strcmp(name, names[i]) == 0) return true;
+    return false;
+}
+
+static const char *unsigned_type_max(const char *name) {
+    if (name == NULL) return NULL;
+    if (strncmp(name, "volatile ", 9) == 0) name += 9;
+    if (strcmp(name, "u8") == 0) return "UINT8_MAX";
+    if (strcmp(name, "u16") == 0) return "UINT16_MAX";
+    if (strcmp(name, "u32") == 0) return "UINT32_MAX";
+    if (strcmp(name, "c_uchar") == 0) return "UCHAR_MAX";
+    if (strcmp(name, "c_ushort") == 0) return "USHRT_MAX";
+    if (strcmp(name, "c_uint") == 0) return "UINT_MAX";
+    if (strcmp(name, "c_ulong") == 0) return "ULONG_MAX";
+    if (strcmp(name, "size_t") == 0 || strcmp(name, "usize") == 0)
+        return "SIZE_MAX";
+    if (strcmp(name, "u64") == 0 || strcmp(name, "c_ulonglong") == 0)
+        return "ULLONG_MAX";
+    return NULL;
+}
+
+static bool expr_is_unsigned_integer(c99_codegen *gen, tess_expr *expr);
+
+static int unsigned_max_rank(const char *max_value) {
+    if (max_value == NULL) return 0;
+    if (strcmp(max_value, "UINT8_MAX") == 0 ||
+        strcmp(max_value, "UCHAR_MAX") == 0) return 8;
+    if (strcmp(max_value, "UINT16_MAX") == 0 ||
+        strcmp(max_value, "USHRT_MAX") == 0) return 16;
+    if (strcmp(max_value, "UINT32_MAX") == 0 ||
+        strcmp(max_value, "UINT_MAX") == 0) return 32;
+    return 64;
+}
+
+static const char *expr_unsigned_max(c99_codegen *gen, tess_expr *expr) {
+    const char *type = NULL;
+    if (expr == NULL) return "ULLONG_MAX";
+    if (expr->kind == TESS_EXPR_IDENT)
+        type = get_var_class(gen, expr->as.ident);
+    else if (expr->kind == TESS_EXPR_MEMBER)
+        type = member_field_type(gen, expr);
+    else if (expr->kind == TESS_EXPR_INDEX)
+        type = expr_element_type(gen, expr->as.index.object);
+    else if (expr->kind == TESS_EXPR_CALL && expr->as.call.callee != NULL) {
+        if (expr->as.call.callee->kind == TESS_EXPR_IDENT)
+            type = fn_ret_type_name(gen, expr->as.call.callee->as.ident);
+        else if (expr->as.call.callee->kind == TESS_EXPR_MEMBER)
+            type = method_ret_type_name(gen,
+                expr->as.call.callee->as.member.object,
+                expr->as.call.callee->as.member.name);
+    } else if (expr->kind == TESS_EXPR_UNARY) {
+        return expr_unsigned_max(gen, expr->as.unary.operand);
+    } else if (expr->kind == TESS_EXPR_BINARY) {
+        const char *left = expr_unsigned_max(gen, expr->as.binary.lhs);
+        const char *right = expr_unsigned_max(gen, expr->as.binary.rhs);
+        bool left_unsigned = expr_is_unsigned_integer(gen, expr->as.binary.lhs);
+        bool right_unsigned = expr_is_unsigned_integer(gen, expr->as.binary.rhs);
+        if (left_unsigned && right_unsigned)
+            return unsigned_max_rank(left) >= unsigned_max_rank(right)
+                ? left : right;
+        if (left_unsigned) return left;
+        if (right_unsigned) return right;
+    }
+    const char *max_value = unsigned_type_max(type);
+    return max_value != NULL ? max_value : "ULLONG_MAX";
+}
+
+static bool expr_is_unsigned_integer(c99_codegen *gen, tess_expr *expr) {
+    if (expr == NULL) return false;
+    if (expr->kind == TESS_EXPR_IDENT)
+        return is_unsigned_integer_type_name(
+            get_var_class(gen, expr->as.ident));
+    if (expr->kind == TESS_EXPR_MEMBER)
+        return is_unsigned_integer_type_name(member_field_type(gen, expr));
+    if (expr->kind == TESS_EXPR_INDEX)
+        return is_unsigned_integer_type_name(
+            expr_element_type(gen, expr->as.index.object));
+    if (expr->kind == TESS_EXPR_UNARY)
+        return expr_is_unsigned_integer(gen, expr->as.unary.operand);
+    if (expr->kind == TESS_EXPR_BINARY) {
+        if (expr->as.binary.op < TESS_BIN_ADD ||
+            expr->as.binary.op > TESS_BIN_SHR) return false;
+        return expr_is_unsigned_integer(gen, expr->as.binary.lhs) ||
+               expr_is_unsigned_integer(gen, expr->as.binary.rhs);
+    }
+    if (expr->kind == TESS_EXPR_CALL && expr->as.call.callee != NULL) {
+        const char *ret = NULL;
+        if (expr->as.call.callee->kind == TESS_EXPR_IDENT)
+            ret = fn_ret_type_name(gen, expr->as.call.callee->as.ident);
+        else if (expr->as.call.callee->kind == TESS_EXPR_MEMBER)
+            ret = method_ret_type_name(gen,
+                expr->as.call.callee->as.member.object,
+                expr->as.call.callee->as.member.name);
+        return is_unsigned_integer_type_name(ret);
+    }
+    return false;
+}
+
+static const char *expr_unsigned_type_name(c99_codegen *gen,
+                                           tess_expr *expr) {
+    if (expr == NULL) return NULL;
+    if (expr->kind == TESS_EXPR_IDENT)
+        return is_unsigned_integer_type_name(
+            get_var_class(gen, expr->as.ident))
+                ? get_var_class(gen, expr->as.ident) : NULL;
+    if (expr->kind == TESS_EXPR_MEMBER) {
+        const char *type = member_field_type(gen, expr);
+        return is_unsigned_integer_type_name(type) ? type : NULL;
+    }
+    if (expr->kind == TESS_EXPR_INDEX) {
+        const char *type = expr_element_type(gen, expr->as.index.object);
+        return is_unsigned_integer_type_name(type) ? type : NULL;
+    }
+    if (expr->kind == TESS_EXPR_CALL && expr->as.call.callee != NULL) {
+        const char *type = NULL;
+        if (expr->as.call.callee->kind == TESS_EXPR_IDENT)
+            type = fn_ret_type_name(gen, expr->as.call.callee->as.ident);
+        else if (expr->as.call.callee->kind == TESS_EXPR_MEMBER)
+            type = method_ret_type_name(gen,
+                expr->as.call.callee->as.member.object,
+                expr->as.call.callee->as.member.name);
+        return is_unsigned_integer_type_name(type) ? type : NULL;
+    }
+    if (expr->kind == TESS_EXPR_UNARY)
+        return expr_unsigned_type_name(gen, expr->as.unary.operand);
+    if (expr->kind == TESS_EXPR_TERNARY)
+        return expr_unsigned_type_name(gen, expr->as.ternary.then_expr);
+    if (expr->kind == TESS_EXPR_BINARY) {
+        if (expr->as.binary.op < TESS_BIN_ADD ||
+            expr->as.binary.op > TESS_BIN_SHR) return NULL;
+        const char *left = expr_unsigned_type_name(gen, expr->as.binary.lhs);
+        const char *right = expr_unsigned_type_name(gen, expr->as.binary.rhs);
+        if (left == NULL) return right;
+        if (right == NULL) return left;
+        return unsigned_max_rank(unsigned_type_max(left)) >=
+                       unsigned_max_rank(unsigned_type_max(right))
+                   ? left : right;
+    }
+    return NULL;
+}
+
 /* Signed integer types narrower than Terra's default 64-bit `int` need an
  * explicit range check before C performs an out-of-range signed conversion. */
 static bool narrow_signed_bounds(const char *type, const char **min_value,
@@ -400,6 +549,7 @@ static void c99_codegen_assignment_value(c99_codegen *gen,
                                          const char *target_type,
                                          tess_expr *value) {
     const char *min_value = NULL, *max_value = NULL;
+    const char *unsigned_max = NULL;
     if (gen->safe && narrow_signed_bounds(target_type, &min_value, &max_value)) {
         if (expr_is_float_like(gen, value)) {
             append_str(gen, "terra_checked_float_narrow((double)(");
@@ -410,8 +560,21 @@ static void c99_codegen_assignment_value(c99_codegen *gen,
             c99_codegen_expr(gen, value);
             append_fprintf(gen, "), %s, %s)", min_value, max_value);
         }
+    } else if (gen->safe && is_unsigned_integer_type_name(target_type))
+        unsigned_max = unsigned_type_max(target_type);
+    if (unsigned_max != NULL) {
+        if (expr_is_float_like(gen, value)) {
+            append_str(gen, "terra_checked_float_unsigned_narrow((double)(");
+            c99_codegen_expr(gen, value);
+            append_fprintf(gen, "), %s)", unsigned_max);
+        } else {
+            append_str(gen, "terra_checked_unsigned_narrow((unsigned long long)(");
+            c99_codegen_expr(gen, value);
+            append_fprintf(gen, "), %s)", unsigned_max);
+        }
     } else {
-        c99_codegen_expr(gen, value);
+        if (!gen->safe || !narrow_signed_bounds(target_type, &min_value, &max_value))
+            c99_codegen_expr(gen, value);
     }
 }
 
@@ -431,6 +594,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             /* This is intentionally lightweight inference for declaration
              * spelling; semantic analysis remains the source of type errors. */
             const char *cls = get_var_class(gen, expr->as.ident);
+            if (is_unsigned_integer_type_name(cls))
+                return tess_type_to_c(cls);
             if (cls && is_class_name(gen, cls)) return cls;
             if (cls && strcmp(cls, "ptr") == 0) {
                 static char pointer_type[160];
@@ -474,6 +639,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                         strncmp(ret, "slice[", 6) == 0)
                         return "terra_slice";
                     if (fn_returns_opaque_pointer(gen, name)) return "void*";
+                    if (is_unsigned_integer_type_name(ret))
+                        return tess_type_to_c(ret);
                     if (is_pointer_type_name(ret)) return "void*";
                     if (strcmp(ret, "str") == 0 || strcmp(ret, "string") == 0)
                         return "const char*";
@@ -502,6 +669,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                         strncmp(ret, "slice[", 6) == 0)
                         return "terra_slice";
                     if (is_pointer_type_name(ret)) return "void*";
+                    if (is_unsigned_integer_type_name(ret))
+                        return tess_type_to_c(ret);
                     if (strcmp(ret, "str") == 0 || strcmp(ret, "string") == 0)
                         return "const char*";
                     if (is_float_type_name(ret)) return float_c_type(ret);
@@ -526,6 +695,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                             field = &record->fields[i];
                 }
                 if (field != NULL && field->type != NULL) {
+                    if (is_unsigned_integer_type_name(field->type))
+                        return tess_type_to_c(field->type);
                     if (strcmp(field->type, "str") == 0 ||
                         strcmp(field->type, "string") == 0)
                         return "const char*";
@@ -553,6 +724,10 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
         case TESS_EXPR_BINARY: {
             if (expr_is_string_like(gen, expr)) return "const char*";
             if (expr_is_float_like(gen, expr)) return "double";
+            if (expr->as.binary.op >= TESS_BIN_ADD &&
+                expr->as.binary.op <= TESS_BIN_SHR &&
+                expr_is_unsigned_integer(gen, expr))
+                return "unsigned long long";
             const char *lhs_type = expr->as.binary.lhs != NULL &&
                 expr->as.binary.lhs->kind == TESS_EXPR_IDENT
                 ? get_var_class(gen, expr->as.binary.lhs->as.ident) : NULL;
@@ -2153,22 +2328,37 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 const char *tn = expr_type_name(gen, expr);
                 const char *ln = expr_type_name(gen, expr->as.binary.lhs);
                 const char *rn = expr_type_name(gen, expr->as.binary.rhs);
-                checked_arith = tn != NULL && strcmp(tn, "long long") == 0 &&
+                checked_arith = tn != NULL &&
+                    (strcmp(tn, "long long") == 0 ||
+                     strcmp(tn, "unsigned long long") == 0) &&
                     ln != NULL && rn != NULL &&
                     strchr(ln, '*') == NULL && strchr(rn, '*') == NULL;
             }
             if (checked_arith) {
-                static const char *const checked_ops[] = {
+                static const char *const signed_checked_ops[] = {
                     "terra_checked_add", "terra_checked_sub",
                     "terra_checked_mul", "terra_checked_div",
                     "terra_checked_mod", "terra_checked_shl",
                     "terra_checked_shr"
                 };
-                append_str(gen, checked_ops[expr->as.binary.op - TESS_BIN_ADD]);
+                static const char *const unsigned_checked_ops[] = {
+                    "terra_checked_uadd", "terra_checked_usub",
+                    "terra_checked_umul", "terra_checked_udiv",
+                    "terra_checked_umod", "terra_checked_ushl",
+                    "terra_checked_ushr"
+                };
+                bool unsigned_op = expr_is_unsigned_integer(gen, expr);
+                append_str(gen, unsigned_op
+                    ? unsigned_checked_ops[expr->as.binary.op - TESS_BIN_ADD]
+                    : signed_checked_ops[expr->as.binary.op - TESS_BIN_ADD]);
                 append_str(gen, "(");
                 c99_codegen_expr(gen, expr->as.binary.lhs);
                 append_str(gen, ", ");
                 c99_codegen_expr(gen, expr->as.binary.rhs);
+                if (unsigned_op) {
+                    append_str(gen, ", ");
+                    append_str(gen, expr_unsigned_max(gen, expr));
+                }
                 append_str(gen, ")");
                 break;
             }
@@ -2394,6 +2584,11 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                  * different type, so stale entries must not survive. */
                 if (stmt->as.assign.target->kind == TESS_EXPR_IDENT) {
                     forget_var_class(gen, stmt->as.assign.target->as.ident);
+                    const char *old_min, *old_max;
+                    if (narrow_signed_bounds(target_type, &old_min, &old_max) ||
+                        is_unsigned_integer_type_name(target_type))
+                        record_var_class(gen,
+                            stmt->as.assign.target->as.ident, target_type);
                     const char *assigned_c_type = expr_type_name(gen, stmt->as.assign.value);
                     if (!expr_is_string_like(gen, stmt->as.assign.value) &&
                         assigned_c_type != NULL && strchr(assigned_c_type, '*') != NULL)
@@ -2579,6 +2774,15 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     const char *element = get_var_element(gen, stmt->as.assign.value->as.ident);
                     if (element != NULL && cls != NULL)
                         record_var_element(gen, stmt->as.assign.target->as.ident, cls, element);
+                }
+                if (stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
+                    stmt->as.assign.declared_type == NULL &&
+                    expr_is_unsigned_integer(gen, stmt->as.assign.value)) {
+                    const char *unsigned_type = expr_unsigned_type_name(
+                        gen, stmt->as.assign.value);
+                    record_var_class(gen, stmt->as.assign.target->as.ident,
+                                     unsigned_type != NULL
+                                         ? unsigned_type : "u64");
                 }
                 append_str(gen, " = ");
                 if (array_initializer || (stmt->as.assign.declared_type != NULL &&
@@ -2773,6 +2977,8 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
             const char *min_value, *max_value;
             if (narrow_signed_bounds(param->type, &min_value, &max_value))
                 record_var_class(gen, param->name, param->type);
+            else if (is_unsigned_integer_type_name(param->type))
+                record_var_class(gen, param->name, param->type);
             else if (is_record_name(gen, param->type))
                 record_var_class(gen, param->name, param->type);
         }
@@ -2885,6 +3091,10 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
             const char *min_value, *max_value;
             if (narrow_signed_bounds(fn->as.fn.params[i].type,
                                      &min_value, &max_value))
+                record_var_class(gen, fn->as.fn.params[i].name,
+                                 fn->as.fn.params[i].type);
+            else if (is_unsigned_integer_type_name(
+                         fn->as.fn.params[i].type))
                 record_var_class(gen, fn->as.fn.params[i].name,
                                  fn->as.fn.params[i].type);
         }
@@ -3319,6 +3529,9 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    return (long long)value;\n"
             "}\n");
         append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_unsigned_narrow(unsigned long long value, unsigned long long max_value){ if(value > max_value) terra_panic(\"integer conversion out of range\"); return value; }\n"
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_float_unsigned_narrow(double value, unsigned long long max_value){ if(!isfinite(value) || value < 0.0 || value >= (double)max_value + 1.0) terra_panic(\"integer conversion out of range\"); return (unsigned long long)value; }\n");
+        append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void* terra_safe_calloc(size_t count, size_t size){\n"
             "    void* p = calloc(count, size);\n"
             "    if(p == NULL) terra_panic(\"out of memory\");\n"
@@ -3410,6 +3623,14 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    if(a >= 0) return a >> (unsigned)b;\n"
             "    return -1 - (long long)((~(uint64_t)a) >> (unsigned)b);\n"
             "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_uadd(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > max || b > max-a) terra_panic(\"integer overflow\"); return a+b; }\n"
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_usub(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > a) terra_panic(\"integer underflow\"); return a-b; }\n"
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_umul(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > max || (b && a > max/b)) terra_panic(\"integer overflow\"); return a*b; }\n"
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_udiv(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > max) terra_panic(\"integer overflow\"); if(!b) terra_panic(\"division by zero\"); return a/b; }\n"
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_umod(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > max) terra_panic(\"integer overflow\"); if(!b) terra_panic(\"modulo by zero\"); return a%b; }\n"
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_ushl(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max) terra_panic(\"integer overflow\"); if(b >= 64) terra_panic(\"shift count out of range\"); if(b && a > (max >> b)) terra_panic(\"integer overflow\"); return a << b; }\n"
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_ushr(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > max) terra_panic(\"integer overflow\"); if(b >= 64) terra_panic(\"shift count out of range\"); return a >> b; }\n");
     }
     if (gen->runtime_used & RT_STR_AT) {
         append_str(gen,

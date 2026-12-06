@@ -207,6 +207,8 @@ planned here because it changes codegen, IR and language semantics.
 - [x] In `--safe`, check values before converting them to signed `i8`, `i16`,
   `i32`, `c_schar`, `c_short`, or `c_int` locals, parameters, fields, and
   function return values.
+- [x] In `--safe`, check unsigned arithmetic and narrowing conversions for
+  unsigned integer widths through 64 bits.
 - [ ] Emit `default: zl_panic("unreachable enum state")` in every generated
   `switch` over enums/unions.
 - [ ] Add a forced, non-overridable compiler-flag profile for `--compile`:
