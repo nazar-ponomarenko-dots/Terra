@@ -173,6 +173,9 @@ planned here because it changes codegen, IR and language semantics.
 
 ### 1. Defensive C99 code generation
 
+- [x] Check `count * size` before safe runtime allocation and guard string
+  helper conversions and repetition counts before narrowing to `size_t` or
+  signed 64-bit indices.
 - [ ] Lower every expression to ANF/TAC: one side effect per generated C
   statement, explicit temporaries, and no reliance on C's unspecified argument
   and operand evaluation order (`f(g(), h())`, `a[i] = i++`).

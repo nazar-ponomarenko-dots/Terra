@@ -3824,6 +3824,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_float_unsigned_narrow(double value, unsigned long long max_value){ if(!isfinite(value) || value < 0.0 || value >= (double)max_value + 1.0) terra_panic(\"integer conversion out of range\"); return (unsigned long long)value; }\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void* terra_safe_calloc(size_t count, size_t size){\n"
+            "    if(size != 0 && count > SIZE_MAX / size) terra_panic(\"allocation size overflow\");\n"
             "    void* p = calloc(count, size);\n"
             "    if(p == NULL) terra_panic(\"out of memory\");\n"
             "    return p;\n"
@@ -3929,8 +3930,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline int terra_str_at(const char* s, long long i){\n"
             "    if(!s) s=\"\";\n"
             "    size_t n=strlen(s);\n"
-            "    if(i < 0 || (size_t)i >= n) terra_panic(\"string index out of range\");\n"
-            "    return (unsigned char)s[i];\n"
+            "    if(i < 0 || (unsigned long long)i >= (unsigned long long)n) terra_panic(\"string index out of range\");\n"
+            "    return (unsigned char)s[(size_t)i];\n"
             "}\n");
     }
     if (gen->runtime_used & RT_STR_FIND) {
