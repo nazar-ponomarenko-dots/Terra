@@ -109,7 +109,7 @@ COLOR_BRIGHT_WHITE "Available options" COLOR_RESET "\n"\
 "    --target <triple>    Cross-compile with the selected C compiler\n"\
 "    --freestanding       Emit a freestanding relocatable object (.o)\n"\
 "    --safe               Check integer arithmetic and known sequence bounds\n"\
-"                        Raw pointers, C FFI and asm remain unchecked\n"\
+"                        Put raw pointers, C FFI and asm inside unsafe blocks\n"\
 "-q, --quiet             Suppress progress messages\n"\
 "    --                  Treat every following argument as a path\n\n"\
 \

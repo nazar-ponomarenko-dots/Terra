@@ -68,6 +68,7 @@ typedef enum {
     TESS_STMT_CONTINUE
     ,TESS_STMT_ASM
     ,TESS_STMT_RECORD
+    ,TESS_STMT_UNSAFE
 } tess_stmt_kind;
 
 struct tess_stmt {
@@ -122,6 +123,7 @@ struct tess_stmt {
         } link;
         struct { char *text; bool is_volatile; } assembly;
         tess_record *record_decl;
+        tess_stmt *unsafe_body;
     } as;
 };
 

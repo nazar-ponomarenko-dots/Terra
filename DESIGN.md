@@ -46,16 +46,16 @@ labels such as “safe” or assumptions about parsing. The intended order is:
 2. Define initialization, value ownership, and lifetimes before adding managed
    collections or concurrency.
 3. Keep native C calls, raw pointers, and inline assembly as explicit unsafe
-   boundaries with documented obligations.
+   boundaries with documented obligations. In `--safe` mode, these operations
+   must be placed in an `unsafe { ... }` block.
 4. Make recoverable failures explicit in types; keep fatal panics distinct.
 5. Verify these properties across compilers and targets with automated builds,
    sanitizers, and generated-code checks.
 
 The current `--safe` option checks selected integer operations and sequence
-indices. It does not provide complete memory safety: raw pointers, native C,
-inline assembly, lifetime errors, and all generated-code undefined behavior
-are not yet covered. C interoperation and freestanding output remain
-target-specific escape hatches.
+indices. It does not provide complete memory safety: unsafe blocks, lifetime
+errors, and all generated-code undefined behavior are not yet covered. C
+interoperation and freestanding output remain target-specific escape hatches.
 
 ## Current implementation shape
 

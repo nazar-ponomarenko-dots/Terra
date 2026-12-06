@@ -2647,6 +2647,11 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             append_str(gen, "}\n");
             break;
         }
+        case TESS_STMT_UNSAFE:
+            /* The semantic pass restricts unchecked operations to this
+             * explicitly marked region when `--safe` is enabled. */
+            c99_codegen_stmt(gen, stmt->as.unsafe_body);
+            break;
         case TESS_STMT_IMPORT:
             /* Imports are compile-time declarations. */
             break;

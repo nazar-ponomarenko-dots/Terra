@@ -5,8 +5,10 @@ import "stdio.h";
 import "string.h";
 
 fn main() {
-    puts("puts imported from stdio.h");
-    printf("strlen(\"tesseract\") = %zu\n", strlen("tesseract"));
-    assert(strcmp("same", "same") == 0);
-    printf("strcmp agrees the strings are equal\n");
+    unsafe {
+        puts("puts imported from stdio.h");
+        printf("strlen(\"tesseract\") = %zu\n", strlen("tesseract"));
+        assert(strcmp("same", "same") == 0);
+        printf("strcmp agrees the strings are equal\n");
+    }
 }

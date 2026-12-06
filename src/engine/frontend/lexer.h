@@ -62,6 +62,7 @@ typedef enum {
     TESS_TOK_KW_STRUCT,
     TESS_TOK_KW_UNION,
     TESS_TOK_KW_CLASS,
+    TESS_TOK_KW_UNSAFE,
     TESS_TOK_ARROW,
     TESS_TOK_ELLIPSIS
 } tess_token_kind;

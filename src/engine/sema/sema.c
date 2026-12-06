@@ -134,6 +134,7 @@ typedef struct {
     char **param_types;   /* one Tesseract type name per parameter */
     size_t param_count;
     bool variadic;
+    bool external;
 } tess_fn_entry;
 
 typedef struct {
@@ -306,6 +307,8 @@ typedef struct {
     size_t       srclen;
     const char  *path;
     bool         failed;
+    bool         safe_mode;
+    size_t       unsafe_depth;
     tess_scope  *scope;
     /* Current class being analysed (NULL at top level). */
     tess_class  *current_class;
@@ -432,7 +435,7 @@ static const char *module_table_find(tess_module_table *t, const char *alias) {
 /* Function table: module-qualified or top-level functions. */
 static bool fn_table_add(tess_fn_table *t, const char *module, const char *name,
                         const char *ret_type, tess_param *params,
-                        size_t param_count, bool variadic) {
+                        size_t param_count, bool variadic, bool external) {
     if (name == NULL) return false;
     /* Names only collide within the same module namespace. */
     for (size_t i = 0; i < t->count; i++) {
@@ -490,6 +493,7 @@ static bool fn_table_add(tess_fn_table *t, const char *module, const char *name,
     t->items[t->count].param_types = pt;
     t->items[t->count].param_count = param_count;
     t->items[t->count].variadic = variadic;
+    t->items[t->count].external = external;
     t->count++;
     return true;
 }
@@ -1289,6 +1293,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                        "indexing requires an array, slice, string, or pointer");
                 return false;
             }
+            if (s->safe_mode && object_type == TYPE_POINTER &&
+                s->unsafe_depth == 0) {
+                report(s, e->start, e->end,
+                       "raw pointer indexing is unchecked in `--safe`; put it inside `unsafe { ... }`");
+                return false;
+            }
             return true;
         }
         case TESS_EXPR_ARRAY:
@@ -1328,6 +1338,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
             if (object_type != TYPE_SLICE && object_type != TYPE_POINTER) {
                 report(s, e->start, e->end,
                        "slicing requires an array, slice, or pointer");
+                return false;
+            }
+            if (s->safe_mode && object_type == TYPE_POINTER &&
+                s->unsafe_depth == 0) {
+                report(s, e->start, e->end,
+                       "raw pointer slicing has no known length in `--safe`; put it inside `unsafe { ... }`");
                 return false;
             }
             return true;
@@ -1783,6 +1799,13 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                      (op == TESS_BIN_ADD && rhs_type == TYPE_POINTER && lhs_type == TYPE_INT));
                 bool pointer_difference = op == TESS_BIN_SUB &&
                     lhs_type == TYPE_POINTER && rhs_type == TYPE_POINTER;
+
+                if (s->safe_mode && (pointer_step || pointer_difference) &&
+                    s->unsafe_depth == 0) {
+                    report(s, e->start, e->end,
+                           "raw pointer arithmetic is unchecked in `--safe`; put it inside `unsafe { ... }`");
+                    return false;
+                }
                 
                 if (!((lhs_numeric && rhs_numeric) || string_add || pointer_step || pointer_difference)) {
                     char msg[256];
@@ -1847,6 +1870,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                 return false;
             }
             if (!check_expr(s, e->as.unary.operand)) return false;
+            if (s->safe_mode && e->as.unary.op == TESS_UN_DEREFERENCE &&
+                s->unsafe_depth == 0) {
+                report(s, e->start, e->end,
+                       "raw pointer dereference is unchecked in `--safe`; put it inside `unsafe { ... }`");
+                return false;
+            }
             
             /* Negation: numeric only */
             if (e->as.unary.op == TESS_UN_NEG) {
@@ -1932,7 +1961,14 @@ static bool check_fn_call(tess_sema *s, tess_expr *callee, size_t argc,
     }
     if (name == NULL) return true;
     tess_fn_entry *fn = fn_table_find(&s->fns, module, name);
+    if (fn == NULL && module != NULL)
+        fn = fn_table_find(&s->fns, NULL, name);
     if (fn == NULL) return true;
+    if (s->safe_mode && fn->external && s->unsafe_depth == 0) {
+        report(s, callee->start, callee->end,
+               "native C calls are unchecked in `--safe`; put the call inside `unsafe { ... }`");
+        return false;
+    }
     if ((!fn->variadic && fn->param_count != argc) ||
         (fn->variadic && argc < fn->param_count)) {
         report(s, callee->start, callee->end,
@@ -2363,6 +2399,17 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             return true;
         }
 
+        case TESS_STMT_UNSAFE: {
+            if (st->as.unsafe_body == NULL) {
+                report(s, st->start, st->end, "unsafe block has no body");
+                return false;
+            }
+            s->unsafe_depth++;
+            bool ok = check_stmt(s, st->as.unsafe_body);
+            s->unsafe_depth--;
+            return ok;
+        }
+
         case TESS_STMT_CLASS: {
             tess_class *cls = st->as.class_decl;
             if (record_decl_find(s, cls->name) != NULL) {
@@ -2598,7 +2645,7 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     bool added = fn_table_add(&s->fns, NULL, hfn->name,
                                               hfn->ret_type, params,
                                               hfn->param_count,
-                                              hfn->variadic);
+                                              hfn->variadic, true);
                     core_free(params);
                     if (!added) {
                         report(s, st->start, st->end,
@@ -2680,6 +2727,11 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             return true;
 
         case TESS_STMT_ASM:
+            if (s->safe_mode && s->unsafe_depth == 0) {
+                report(s, st->start, st->end,
+                       "inline assembly is unchecked in `--safe`; put it inside `unsafe { ... }`");
+                return false;
+            }
             return true;
 
         case TESS_STMT_FN: {
@@ -2791,8 +2843,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
  * Public entry point
  * ------------------------------------------------------------------------- */
 
-bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
-                      const char *path) {
+bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
+                         const char *path, bool safe_mode) {
     if (program == NULL) return false;
 
     tess_sema s = {0};
@@ -2800,6 +2852,7 @@ bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
     s.src  = src  ? src  : "";
     s.srclen = src ? srclen : 0;
     s.path = path ? path : "<input>";
+    s.safe_mode = safe_mode;
 
     /* Global scope */
     tess_scope global;
@@ -2867,7 +2920,8 @@ bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
                                        st->as.fn.ret_type,
                                        st->as.fn.params,
                                        st->as.fn.param_count,
-                                       st->as.fn.variadic))
+                                       st->as.fn.variadic,
+                                       st->as.fn.external))
             report(&s, st->start, st->end,
                    "out of memory while declaring function");
     }
@@ -2881,4 +2935,9 @@ bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
     fn_table_destroy(&s.fns);
     tess_c_header_set_free(&s.header_fns);
     return ok;
+}
+
+bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
+                      const char *path) {
+    return tess_sema_check_mode(program, src, srclen, path, false);
 }

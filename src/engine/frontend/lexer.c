@@ -46,6 +46,7 @@ static tess_token_kind keyword_kind(const tess_lexer *lx, size_t start,
     if (lexeme_is(lx, start, end, "struct")) return TESS_TOK_KW_STRUCT;
     if (lexeme_is(lx, start, end, "union")) return TESS_TOK_KW_UNION;
     if (lexeme_is(lx, start, end, "class")) return TESS_TOK_KW_CLASS;
+    if (lexeme_is(lx, start, end, "unsafe")) return TESS_TOK_KW_UNSAFE;
     return TESS_TOK_IDENT;
 }
 
@@ -344,6 +345,7 @@ const char *tess_token_kind_name(tess_token_kind kind) {
         case TESS_TOK_KW_STRUCT: return "`struct`";
         case TESS_TOK_KW_UNION: return "`union`";
         case TESS_TOK_KW_CLASS: return "`class`";
+        case TESS_TOK_KW_UNSAFE: return "`unsafe`";
         case TESS_TOK_ARROW: return "`->`";
         case TESS_TOK_QUESTION: return "`?`";
         case TESS_TOK_BANG: return "`!`";

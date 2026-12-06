@@ -46,6 +46,9 @@ Preferred syntax uses explicit `class` and `fn` declarations, `->` for
 function return types, and conditions without mandatory parentheses. The
 older class shorthand, `:` return types, and parenthesized conditions still
 parse for compatibility. Semicolons remain required at statement boundaries.
+In `--safe` builds, raw pointer operations, native C calls, and inline assembly
+must appear inside an explicit `unsafe { ... }` block. These blocks mark code
+that the compiler cannot prove safe; they do not add runtime checks.
 
 ```tesseract
 fn max(a: int, b: int) -> int {

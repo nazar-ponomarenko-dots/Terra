@@ -856,6 +856,15 @@ static tess_stmt *parse_block_body(tess_parser *p) {
 }
 
 static tess_stmt *parse_statement_impl(tess_parser *p) {
+    if (p->cur.kind == TESS_TOK_KW_UNSAFE) {
+        uint32_t start = (uint32_t)p->cur.start;
+        advance(p);
+        tess_stmt *body = parse_block_body(p);
+        if (body == NULL) return NULL;
+        tess_stmt *stmt = new_stmt(p, TESS_STMT_UNSAFE, start, body->end);
+        if (stmt != NULL) stmt->as.unsafe_body = body;
+        return stmt;
+    }
     if (p->cur.kind == TESS_TOK_KW_ASM) {
         uint32_t start = (uint32_t)p->cur.start;
         advance(p);
