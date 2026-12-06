@@ -3699,6 +3699,17 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             append_str(gen, "\n");
         }
         append_str(gen, "typedef struct { void *data; size_t len; } terra_slice;\n\n");
+        if (gen->runtime_used & RT_SECURE_ZERO) {
+            append_str(gen,
+                "static inline void terra_secure_zero(terra_slice s){\n"
+                "    volatile unsigned char *p=(volatile unsigned char*)s.data;\n"
+                "    if(p == NULL) return;\n"
+                "    for(size_t i=0;i<s.len;i++) p[i]=0;\n"
+                "#if defined(__GNUC__) || defined(__clang__)\n"
+                "    __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");\n"
+                "#endif\n"
+                "}\n\n");
+        }
         return;
     }
     append_str(gen, "#include <stdio.h>\n");
