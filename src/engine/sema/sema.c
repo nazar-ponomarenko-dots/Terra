@@ -648,6 +648,22 @@ static const char *array_type_of_expr(tess_sema *s, tess_expr *e) {
         memcpy(remaining + prefix, next, suffix + 1);
         return remaining;
     }
+    if (e->kind == TESS_EXPR_SLICE) {
+        const char *source = array_type_of_expr(s, e->as.slice.object);
+        if (source == NULL) return NULL;
+        const char *open = strchr(source, '[');
+        const char *close = open != NULL ? strchr(open, ']') : NULL;
+        if (open == NULL || close == NULL || close[1] != '\0') return NULL;
+        size_t element_len = (size_t)(close - open - 1);
+        char *slice_type = tess_arena_alloc(&s->program->arena,
+                                             element_len + sizeof("slice[]"));
+        if (slice_type == NULL) return NULL;
+        memcpy(slice_type, "slice[", 6);
+        memcpy(slice_type + 6, open + 1, element_len);
+        slice_type[6 + element_len] = ']';
+        slice_type[7 + element_len] = '\0';
+        return slice_type;
+    }
     if (e->kind == TESS_EXPR_MEMBER) {
         tess_class *cls = receiver_class(s, e->as.member.object);
         if (cls != NULL) {
