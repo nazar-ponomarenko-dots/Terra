@@ -135,6 +135,7 @@ typedef struct {
     size_t param_count;
     bool variadic;
     bool external;
+    bool requires_unsafe;
 } tess_fn_entry;
 
 typedef struct {
@@ -433,9 +434,32 @@ static const char *module_table_find(tess_module_table *t, const char *alias) {
 }
 
 /* Function table: module-qualified or top-level functions. */
+static bool stmt_contains_unsafe(const tess_stmt *st) {
+    if (st == NULL) return false;
+    switch (st->kind) {
+        case TESS_STMT_UNSAFE:
+            return true;
+        case TESS_STMT_BLOCK:
+            for (size_t i = 0; i < st->as.block.count; i++)
+                if (stmt_contains_unsafe(st->as.block.items[i])) return true;
+            return false;
+        case TESS_STMT_IF:
+            return stmt_contains_unsafe(st->as.if_stmt.then_branch) ||
+                   stmt_contains_unsafe(st->as.if_stmt.else_branch);
+        case TESS_STMT_WHILE:
+            return stmt_contains_unsafe(st->as.while_stmt.body);
+        case TESS_STMT_FOR:
+            return stmt_contains_unsafe(st->as.for_stmt.init) ||
+                   stmt_contains_unsafe(st->as.for_stmt.body);
+        default:
+            return false;
+    }
+}
+
 static bool fn_table_add(tess_fn_table *t, const char *module, const char *name,
                         const char *ret_type, tess_param *params,
-                        size_t param_count, bool variadic, bool external) {
+                        size_t param_count, bool variadic, bool external,
+                        bool requires_unsafe) {
     if (name == NULL) return false;
     /* Names only collide within the same module namespace. */
     for (size_t i = 0; i < t->count; i++) {
@@ -494,6 +518,7 @@ static bool fn_table_add(tess_fn_table *t, const char *module, const char *name,
     t->items[t->count].param_count = param_count;
     t->items[t->count].variadic = variadic;
     t->items[t->count].external = external;
+    t->items[t->count].requires_unsafe = requires_unsafe;
     t->count++;
     return true;
 }
@@ -1034,6 +1059,11 @@ static const char *type_label(tess_type t) {
 static bool check_method_args(tess_sema *s, tess_expr *call,
                               tess_class *cls, tess_method *method,
                               const char *method_name, size_t argc) {
+    if (s->safe_mode && method->requires_unsafe && s->unsafe_depth == 0) {
+        report(s, call->start, call->end,
+               "method contains unchecked operations; call it inside `unsafe { ... }` in `--safe`");
+        return false;
+    }
     size_t expected = method->param_count;
     if (argc != expected) {
         char msg[256];
@@ -1969,6 +1999,11 @@ static bool check_fn_call(tess_sema *s, tess_expr *callee, size_t argc,
                "native C calls are unchecked in `--safe`; put the call inside `unsafe { ... }`");
         return false;
     }
+    if (s->safe_mode && fn->requires_unsafe && s->unsafe_depth == 0) {
+        report(s, callee->start, callee->end,
+               "function contains unchecked operations; call it inside `unsafe { ... }` in `--safe`");
+        return false;
+    }
     if ((!fn->variadic && fn->param_count != argc) ||
         (fn->variadic && argc < fn->param_count)) {
         report(s, callee->start, callee->end,
@@ -2645,7 +2680,7 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     bool added = fn_table_add(&s->fns, NULL, hfn->name,
                                               hfn->ret_type, params,
                                               hfn->param_count,
-                                              hfn->variadic, true);
+                                              hfn->variadic, true, false);
                     core_free(params);
                     if (!added) {
                         report(s, st->start, st->end,
@@ -2904,6 +2939,19 @@ bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
         }
     }
 
+    /* Mark functions whose implementation crosses an unchecked boundary so
+     * safe callers must opt into that contract as well. */
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *st = program->items[i];
+        if (st == NULL) continue;
+        if (st->kind == TESS_STMT_CLASS && st->as.class_decl != NULL) {
+            tess_class *cls = st->as.class_decl;
+            for (size_t j = 0; j < cls->method_count; j++)
+                cls->methods[j].requires_unsafe =
+                    stmt_contains_unsafe(cls->methods[j].body);
+        }
+    }
+
     /* Pass 2: check all statements */
     for (size_t i = 0; i < program->count && !s.failed; i++) {
         tess_stmt *st = program->items[i];
@@ -2921,7 +2969,8 @@ bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
                                        st->as.fn.params,
                                        st->as.fn.param_count,
                                        st->as.fn.variadic,
-                                       st->as.fn.external))
+                                       st->as.fn.external,
+                                       stmt_contains_unsafe(st->as.fn.fn_body)))
             report(&s, st->start, st->end,
                    "out of memory while declaring function");
     }

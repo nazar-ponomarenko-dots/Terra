@@ -9,6 +9,7 @@
 [x] - Codegen: make --safe slice indexing evaluate the slice expression once and check function-returned slices and `split()` results against that same descriptor.
 [x] - Codegen: route --safe slice creation through descriptor-aware range checks, including slices returned from functions and strings returned by calls.
 [x] - Sema: require raw pointer indexing/dereference/arithmetic, native C calls, and inline assembly to be explicitly wrapped in `unsafe { ... }` when compiling with `--safe`.
+[x] - Sema: require `--safe` call sites of functions and methods containing an unsafe block to opt into the same unsafe boundary.
 [x] - Codegen: make `Class.new` and class initializer allocations panic on OOM in `--safe` mode, preventing a silent null result from becoming a null dereference.
 [x] - Codegen: range-check values assigned to signed 8/16/32-bit integer locals, parameters, fields, and function returns in `--safe` mode before C narrowing conversions.
 [x] - Runtime/codegen: detect overflow and underflow in `--safe` unsigned integer arithmetic and reject out-of-range unsigned narrowing conversions.

@@ -202,6 +202,8 @@ planned here because it changes codegen, IR and language semantics.
   used to form the resulting slice; string sources are captured once as well.
 - [x] In `--safe`, require raw pointer operations, native C calls, and inline
   assembly to appear in an explicit `unsafe { ... }` block.
+- [x] Propagate the unsafe boundary to call sites of Terra functions and
+  methods that contain an `unsafe` block.
 - [x] In `--safe`, make class allocation fail through `terra_panic` on OOM
   instead of returning a null pointer that can later be dereferenced.
 - [x] In `--safe`, check values before converting them to signed `i8`, `i16`,

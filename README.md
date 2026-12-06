@@ -48,7 +48,9 @@ older class shorthand, `:` return types, and parenthesized conditions still
 parse for compatibility. Semicolons remain required at statement boundaries.
 In `--safe` builds, raw pointer operations, native C calls, and inline assembly
 must appear inside an explicit `unsafe { ... }` block. These blocks mark code
-that the compiler cannot prove safe; they do not add runtime checks.
+that the compiler cannot prove safe; they do not add runtime checks. A function
+or method containing an unsafe block also requires its callers to call it from
+an `unsafe` block.
 
 ```tesseract
 fn max(a: int, b: int) -> int {

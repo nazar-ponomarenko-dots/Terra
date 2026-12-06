@@ -35,6 +35,7 @@ typedef struct {
     tess_param *params;
     size_t param_count;
     tess_stmt *body;
+    bool requires_unsafe; /* body contains an explicit unsafe block */
     uint32_t start;
     uint32_t end;
 } tess_method;

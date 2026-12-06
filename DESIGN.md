@@ -47,7 +47,8 @@ labels such as “safe” or assumptions about parsing. The intended order is:
    collections or concurrency.
 3. Keep native C calls, raw pointers, and inline assembly as explicit unsafe
    boundaries with documented obligations. In `--safe` mode, these operations
-   must be placed in an `unsafe { ... }` block.
+   must be placed in an `unsafe { ... }` block, and callers of functions or
+   methods that contain such blocks must also opt into `unsafe`.
 4. Make recoverable failures explicit in types; keep fatal panics distinct.
 5. Verify these properties across compilers and targets with automated builds,
    sanitizers, and generated-code checks.
