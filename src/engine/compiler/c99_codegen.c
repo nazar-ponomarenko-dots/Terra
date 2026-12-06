@@ -2635,9 +2635,16 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 bool unsigned_op = expr_is_unsigned_integer(gen, expr);
                 if (!unsigned_op && bounded_signed)
                     append_str(gen, "terra_checked_narrow(");
-                append_str(gen, unsigned_op
-                    ? unsigned_checked_ops[expr->as.binary.op - TESS_BIN_ADD]
-                    : signed_checked_ops[expr->as.binary.op - TESS_BIN_ADD]);
+                if (!unsigned_op && bounded_signed &&
+                    expr->as.binary.op == TESS_BIN_DIV)
+                    append_str(gen, "terra_checked_div_narrow");
+                else if (!unsigned_op && bounded_signed &&
+                         expr->as.binary.op == TESS_BIN_MOD)
+                    append_str(gen, "terra_checked_mod_narrow");
+                else
+                    append_str(gen, unsigned_op
+                        ? unsigned_checked_ops[expr->as.binary.op - TESS_BIN_ADD]
+                        : signed_checked_ops[expr->as.binary.op - TESS_BIN_ADD]);
                 append_str(gen, "(");
                 c99_codegen_expr(gen, expr->as.binary.lhs);
                 append_str(gen, ", ");
@@ -2662,6 +2669,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 if (unsigned_op) {
                     append_str(gen, ", ");
                     append_str(gen, expr_unsigned_max(gen, expr));
+                } else if (bounded_signed &&
+                           (expr->as.binary.op == TESS_BIN_DIV ||
+                            expr->as.binary.op == TESS_BIN_MOD)) {
+                    append_fprintf(gen, ", %s", signed_min);
                 }
                 append_str(gen, ")");
                 if (!unsigned_op && bounded_signed)
@@ -4058,6 +4069,9 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    if(a == LLONG_MIN && b == -1) terra_panic(\"integer overflow\");\n"
             "    return a % b;\n"
             "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_div_narrow(long long a, long long b, long long min_value){ if(!b || (a == min_value && b == -1)) terra_panic(\"integer division overflow\"); return a/b; }\n"
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_mod_narrow(long long a, long long b, long long min_value){ if(!b || (a == min_value && b == -1)) terra_panic(\"integer modulo overflow\"); return a%b; }\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_shl(long long a, long long b){\n"
             "    if(b < 0 || b >= 64) terra_panic(\"shift count out of range\");\n"
