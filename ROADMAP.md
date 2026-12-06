@@ -184,8 +184,9 @@ planned here because it changes codegen, IR and language semantics.
   division-by-zero, `INT_MIN / -1` and shift-amount bounds; use
   `__builtin_*_overflow` on GCC/Clang with a pure-C99 unsigned fallback.
   `--safe` now checks signed binary operations and negation across declared
-  integer widths, including narrow result ranges; verify all integer types and
-  side-effect evaluation order as part of the remaining lowering work.
+  integer widths, including narrow result ranges; shift counts are checked
+  against the left operand width. Verify all integer types and side-effect
+  evaluation order as part of the remaining lowering work.
 - [ ] Check every `double -> int` conversion for NaN and out-of-range values
   per ISO C99 §6.3.1.4 instead of a raw cast. `--safe` now traps for invalid
   `int(float)` conversions and integer destinations; audit remaining lowering.
