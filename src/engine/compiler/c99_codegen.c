@@ -579,6 +579,11 @@ static void c99_codegen_assignment_value(c99_codegen *gen,
             append_str(gen, "terra_checked_float_narrow((double)(");
             c99_codegen_expr(gen, value);
             append_fprintf(gen, "), %s, %s)", min_value, max_value);
+        } else if (expr_is_unsigned_integer(gen, value)) {
+            append_str(gen,
+                       "terra_checked_unsigned_to_signed_narrow((unsigned long long)(");
+            c99_codegen_expr(gen, value);
+            append_fprintf(gen, "), %s)", max_value);
         } else {
             append_str(gen, "terra_checked_narrow((long long)(");
             c99_codegen_expr(gen, value);
@@ -3560,6 +3565,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    if(value < min_value || value > max_value) terra_panic(\"integer conversion out of range\");\n"
             "    return value;\n"
             "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_unsigned_to_signed_narrow(unsigned long long value, long long max_value){ if(value > (unsigned long long)max_value) terra_panic(\"integer conversion out of range\"); return (long long)value; }\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_float_narrow(double value, long long min_value, long long max_value){\n"
             "    if(!isfinite(value) || value >= (double)max_value + 1.0 || value <= (double)min_value - 1.0) terra_panic(\"integer conversion out of range\");\n"
