@@ -2741,6 +2741,43 @@ static void c99_codegen_array_initializer(c99_codegen *gen, tess_expr *expr) {
     append_str(gen, "}");
 }
 
+static void c99_codegen_typed_array_initializer(c99_codegen *gen,
+                                                tess_expr *expr,
+                                                const char *array_type) {
+    if (expr == NULL || expr->kind != TESS_EXPR_ARRAY) {
+        c99_codegen_assignment_value(gen, array_type, expr);
+        return;
+    }
+    const char *open = array_type != NULL ? strchr(array_type, '[') : NULL;
+    const char *close = open != NULL ? strchr(open, ']') : NULL;
+    if (open == NULL || close == NULL) {
+        c99_codegen_array_initializer(gen, expr);
+        return;
+    }
+    size_t prefix_len = (size_t)(open - array_type);
+    size_t suffix_len = strlen(close + 1);
+    char element_type[256];
+    if (prefix_len + suffix_len >= sizeof element_type) {
+        gen->failed = true;
+        append_str(gen, "{0}");
+        return;
+    }
+    memcpy(element_type, array_type, prefix_len);
+    memcpy(element_type + prefix_len, close + 1, suffix_len + 1);
+
+    append_str(gen, "{");
+    for (size_t i = 0; i < expr->as.array.count; i++) {
+        if (i) append_str(gen, ", ");
+        tess_expr *item = expr->as.array.items[i];
+        if (item != NULL && item->kind == TESS_EXPR_ARRAY &&
+            strchr(element_type, '[') != NULL)
+            c99_codegen_typed_array_initializer(gen, item, element_type);
+        else
+            c99_codegen_assignment_value(gen, element_type, item);
+    }
+    append_str(gen, "}");
+}
+
 /**
  * @brief Generate C99 code for a statement
  */
@@ -2785,6 +2822,10 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     stmt->as.assign.target->kind == TESS_EXPR_MEMBER)
                     target_type = member_field_type(gen,
                                                     stmt->as.assign.target);
+                if (target_type == NULL &&
+                    stmt->as.assign.target->kind == TESS_EXPR_INDEX)
+                    target_type = expr_element_type(
+                        gen, stmt->as.assign.target->as.index.object);
                 bool target_emitted = false;
                 bool array_initializer = false;
                 bool new_local = false;
@@ -3072,7 +3113,15 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 if (array_initializer || (stmt->as.assign.declared_type != NULL &&
                     stmt->as.assign.value->kind == TESS_EXPR_ARRAY &&
                     strchr(stmt->as.assign.declared_type, '[') != NULL)) {
-                    c99_codegen_array_initializer(gen, stmt->as.assign.value);
+                    if (stmt->as.assign.declared_type != NULL &&
+                        stmt->as.assign.value->kind == TESS_EXPR_ARRAY &&
+                        strchr(stmt->as.assign.declared_type, '[') != NULL)
+                        c99_codegen_typed_array_initializer(
+                            gen, stmt->as.assign.value,
+                            stmt->as.assign.declared_type);
+                    else
+                        c99_codegen_array_initializer(gen,
+                                                      stmt->as.assign.value);
                 } else {
                     c99_codegen_assignment_value(gen, target_type,
                                                  stmt->as.assign.value);
