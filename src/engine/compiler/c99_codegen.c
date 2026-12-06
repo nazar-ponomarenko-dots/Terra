@@ -907,6 +907,7 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             return expr_type_name(gen, expr->as.unary.operand);
         }
         case TESS_EXPR_TERNARY:
+            if (expr_is_float_like(gen, expr)) return "double";
             if (expr_is_unsigned_integer(gen, expr))
                 return "unsigned long long";
             {
