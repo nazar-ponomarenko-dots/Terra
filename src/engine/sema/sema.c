@@ -2401,6 +2401,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     if (record_name != NULL)
                         scope_lookup_own(s->scope, target->as.ident)->record_name = record_name;
                     if (st->as.assign.declared_type != NULL &&
+                        strncmp(st->as.assign.declared_type, "slice[", 6) == 0)
+                        scope_lookup_own(s->scope, target->as.ident)->array_type =
+                            st->as.assign.declared_type;
+                    else if (st->as.assign.declared_type != NULL &&
                         strchr(st->as.assign.declared_type, '[') != NULL &&
                         strncmp(st->as.assign.declared_type, "slice[", 6) != 0)
                         scope_lookup_own(s->scope, target->as.ident)->array_type =
