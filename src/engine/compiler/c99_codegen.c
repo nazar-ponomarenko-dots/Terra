@@ -4271,7 +4271,7 @@ static bool prepend_runtime_block(c99_codegen *gen) {
         for (size_t i = 0; i < gen->program->count; i++)
             if (gen->program->items[i] && gen->program->items[i]->kind == TESS_STMT_CLASS)
                 has_class = true;
-        if (has_class || rt.runtime_used != 0) {
+        if (has_class || (rt.runtime_used & ~RT_SECURE_ZERO) != 0) {
             gen->failed = true;
             c99_codegen_destroy(&rt);
             return false;
