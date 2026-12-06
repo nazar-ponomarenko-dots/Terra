@@ -221,7 +221,8 @@ planned here because it changes codegen, IR and language semantics.
   elements, array initializers, and return values against the destination
   range, including the target C ABI integer widths.
 - [x] In `--safe`, check unsigned arithmetic and narrowing conversions for
-  unsigned integer widths through 64 bits.
+  unsigned integer widths through 64 bits, including negative signed-to-
+  unsigned conversions.
 - [x] In `--safe`, check class references for null before field access and
   method dispatch.
 - [x] In `--safe`, reject slices of local arrays or record storage that escape
