@@ -1800,13 +1800,23 @@ static void append_safe_index_bound(c99_codegen *gen, tess_expr *object,
             append_fprintf(gen, "%zu", object->as.string.len);
         }
     } else if (kind == 2) {
-        append_str(gen, "(long long)(sizeof("); c99_codegen_expr(gen, object);
+        append_str(gen, "(sizeof("); c99_codegen_expr(gen, object);
         append_str(gen, ") / sizeof(("); c99_codegen_expr(gen, object);
         append_str(gen, ")[0]))");
     } else {
-        append_str(gen, "(long long)strlen("); c99_codegen_expr(gen, object);
+        append_str(gen, "strlen("); c99_codegen_expr(gen, object);
         append_str(gen, ")");
     }
+}
+
+static void append_safe_index_value(c99_codegen *gen, tess_expr *index) {
+    if (expr_is_unsigned_integer(gen, index))
+        append_str(gen, "terra_checked_index_unsigned((unsigned long long)(");
+    else
+        append_str(gen, "terra_checked_index_signed((long long)(");
+    if (index != NULL) c99_codegen_expr(gen, index);
+    else append_str(gen, "0");
+    append_str(gen, "))");
 }
 
 static bool is_field_of_current_class(c99_codegen *gen, const char *name) {
@@ -1891,9 +1901,9 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     append_str(gen, tess_type_to_c(slice_element));
                     append_str(gen, "*)terra_safe_slice_index((terra_slice)(");
                     c99_codegen_expr(gen, object);
-                    append_str(gen, "), (long long)(");
-                    c99_codegen_expr(gen, expr->as.index.index);
-                    append_str(gen, "), sizeof(");
+                    append_str(gen, "), ");
+                    append_safe_index_value(gen, expr->as.index.index);
+                    append_str(gen, ", sizeof(");
                     append_str(gen, tess_type_to_c(slice_element));
                     append_str(gen, ")))");
                     break;
@@ -1903,9 +1913,9 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 append_str(gen, "*)(("); c99_codegen_expr(gen, object);
                 append_str(gen, ").data))[");
                 if (gen->safe) {
-                    append_str(gen, "terra_check_index((long long)(");
-                    c99_codegen_expr(gen, expr->as.index.index);
-                    append_str(gen, "), (long long)(");
+                    append_str(gen, "terra_check_index(");
+                    append_safe_index_value(gen, expr->as.index.index);
+                    append_str(gen, ", ");
                     c99_codegen_expr(gen, object);
                     append_str(gen, ").len)");
                 } else {
@@ -1919,17 +1929,17 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 gen->runtime_used |= RT_STR_AT;
                 append_str(gen, "terra_str_at(");
                 c99_codegen_expr(gen, object);
-                append_str(gen, ", (long long)(");
-                c99_codegen_expr(gen, expr->as.index.index);
-                append_str(gen, "))");
+                append_str(gen, ", ");
+                append_safe_index_value(gen, expr->as.index.index);
+                append_str(gen, ")");
                 break;
             }
             append_str(gen, "("); c99_codegen_expr(gen, object);
             append_str(gen, ")[");
             if (bound_kind != 0) {
-                append_str(gen, "terra_check_index((long long)(");
-                c99_codegen_expr(gen, expr->as.index.index);
-                append_str(gen, "), ");
+                append_str(gen, "terra_check_index(");
+                append_safe_index_value(gen, expr->as.index.index);
+                append_str(gen, ", ");
                 append_safe_index_bound(gen, object, bound_kind);
                 append_str(gen, ")");
             } else {
@@ -1960,12 +1970,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 if (element != NULL) {
                     append_str(gen, "terra_safe_slice_range((terra_slice)(");
                     c99_codegen_expr(gen, sequence);
-                    append_str(gen, "), (long long)(");
-                    if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
-                    else append_str(gen, "0");
-                    append_str(gen, "), (long long)(");
-                    if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
-                    else append_str(gen, "0");
+                    append_str(gen, "), ");
+                    append_safe_index_value(gen, expr->as.slice.start);
+                    append_str(gen, ", ");
+                    append_safe_index_value(gen, expr->as.slice.end);
                     append_fprintf(gen, "), %s, sizeof(%s))",
                                    expr->as.slice.end ? "true" : "false",
                                    tess_type_to_c(element));
@@ -1974,12 +1982,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 if (expr_is_string_like(gen, sequence)) {
                     append_str(gen, "terra_safe_string_range(");
                     c99_codegen_expr(gen, sequence);
-                    append_str(gen, ", (long long)(");
-                    if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
-                    else append_str(gen, "0");
-                    append_str(gen, "), (long long)(");
-                    if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
-                    else append_str(gen, "0");
+                    append_str(gen, ", ");
+                    append_safe_index_value(gen, expr->as.slice.start);
+                    append_str(gen, ", ");
+                    append_safe_index_value(gen, expr->as.slice.end);
                     append_fprintf(gen, "), %s)",
                                    expr->as.slice.end ? "true" : "false");
                     break;
@@ -1990,12 +1996,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     c99_codegen_expr(gen, sequence);
                     append_str(gen, "), .len = (size_t)(");
                     append_sequence_length(gen, sequence);
-                    append_fprintf(gen, ") }, (long long)(");
-                    if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
-                    else append_str(gen, "0");
-                    append_str(gen, "), (long long)(");
-                    if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
-                    else append_str(gen, "0");
+                    append_fprintf(gen, ") }, ");
+                    append_safe_index_value(gen, expr->as.slice.start);
+                    append_str(gen, ", ");
+                    append_safe_index_value(gen, expr->as.slice.end);
                     append_fprintf(gen, "), %s, sizeof(%s))",
                                    expr->as.slice.end ? "true" : "false",
                                    tess_type_to_c(fixed_element));
@@ -2004,13 +2008,13 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             }
             bool check_bounds = gen->safe && sequence_length_known(gen, sequence);
             if (check_bounds) {
-                append_str(gen, "(terra_check_slice((long long)(");
-                if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
-                else append_str(gen, "0");
-                append_str(gen, "), (long long)(");
-                if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
+                append_str(gen, "(terra_check_slice(");
+                append_safe_index_value(gen, expr->as.slice.start);
+                append_str(gen, ", ");
+                if (expr->as.slice.end)
+                    append_safe_index_value(gen, expr->as.slice.end);
                 else append_sequence_length(gen, sequence);
-                append_str(gen, "), (long long)(");
+                append_str(gen, ", (long long)(");
                 append_sequence_length(gen, sequence);
                 append_str(gen, ")), ");
             }
@@ -3860,8 +3864,10 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    return p;\n"
             "}\n");
         append_str(gen,
-            "TERRA_MAYBE_UNUSED static inline long long terra_check_index(long long i, long long n){\n"
-            "    if(i < 0 || i >= n) terra_panic(\"index out of range\");\n"
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_index_signed(long long i){ return i; }\n"
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_index_unsigned(unsigned long long i){ if(i > (unsigned long long)LLONG_MAX) terra_panic(\"index out of range\"); return (long long)i; }\n"
+            "TERRA_MAYBE_UNUSED static inline long long terra_check_index(long long i, size_t n){\n"
+            "    if(i < 0 || (unsigned long long)i >= (unsigned long long)n) terra_panic(\"index out of range\");\n"
             "    return i;\n"
             "}\n");
         append_str(gen,
