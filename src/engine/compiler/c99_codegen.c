@@ -3825,6 +3825,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
     append_str(gen, "/* Terra Runtime Library */\n");
     if (gen->freestanding) {
         append_str(gen, "#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\n\n");
+        if (gen->runtime_used & RT_SECURE_ZERO)
+            append_str(gen, "#if defined(_MSC_VER)\n#include <intrin.h>\n#endif\n");
         if (gen->program != NULL) {
             for (size_t i = 0; i < gen->program->count; i++) {
                 tess_stmt *st = gen->program->items[i];
@@ -3857,8 +3859,10 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             }
             append_str(gen,
                 "    for(size_t i=0;i<s.len;i++) p[i]=0;\n"
-                "#if defined(__GNUC__) || defined(__clang__)\n"
+                "#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)\n"
                 "    __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");\n"
+                "#elif defined(_MSC_VER)\n"
+                "    _ReadWriteBarrier();\n"
                 "#endif\n"
                 "}\n\n");
         }
@@ -3869,6 +3873,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
     append_str(gen, "#include <string.h>\n");
     append_str(gen, "#include <stdbool.h>\n");
     append_str(gen, "#include <stdint.h>\n#include <stddef.h>\n#include <math.h>\n#include <ctype.h>\n\n");
+    if (gen->runtime_used & RT_SECURE_ZERO)
+        append_str(gen, "#if defined(_MSC_VER)\n#include <intrin.h>\n#endif\n");
     /* Imports add only quoted, validated system header names. Include them in
      * the generated translation unit so the C compiler type-checks FFI calls. */
     if (gen->program != NULL) {
@@ -3929,8 +3935,10 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         }
         append_str(gen,
             "    for(size_t i=0;i<s.len;i++) p[i]=0;\n"
-            "#if defined(__GNUC__) || defined(__clang__)\n"
+            "#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)\n"
             "    __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");\n"
+            "#elif defined(_MSC_VER)\n"
+            "    _ReadWriteBarrier();\n"
             "#endif\n"
             "}\n");
     }
