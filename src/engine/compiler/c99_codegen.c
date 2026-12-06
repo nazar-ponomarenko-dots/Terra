@@ -648,7 +648,8 @@ static unsigned signed_integer_rank(const char *type) {
     if (strcmp(type, "i16") == 0 || strcmp(type, "int16_t") == 0 ||
         strcmp(type, "c_short") == 0) return 16;
     if (strcmp(type, "i32") == 0 || strcmp(type, "int32_t") == 0 ||
-        strcmp(type, "c_int") == 0) return 32;
+        strcmp(type, "c_int") == 0 || strcmp(type, "c_long") == 0)
+        return 32;
     const char *min_value = NULL, *max_value = NULL;
     return narrow_signed_bounds(type, &min_value, &max_value) ? 64 : 0;
 }
