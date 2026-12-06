@@ -35,6 +35,8 @@ typedef struct {
     const char *name;   /* NULL -> empty slot                         */
     const char *record_name;
     const char *array_type;
+    bool is_parameter;
+    bool stack_slice;
     sym_kind    kind;
     tess_type   type;
     union {
@@ -280,6 +282,8 @@ static bool scope_define(tess_scope *sc, const char *name, sym_kind kind,
             e->name  = name;
             e->record_name = NULL;
             e->array_type = NULL;
+            e->is_parameter = false;
+            e->stack_slice = false;
             e->kind  = kind;
             e->type  = type;
             if (kind == SYM_CLASS || (kind == SYM_VAR && type == TYPE_CLASS)) {
@@ -656,6 +660,43 @@ static const char *array_type_of_expr(tess_sema *s, tess_expr *e) {
                 return record->fields[i].type;
     }
     return NULL;
+}
+
+/* True when a slice expression points into storage whose lifetime ends with
+ * the current function. Safe mode must not let that descriptor escape. */
+static bool expr_is_stack_slice(tess_sema *s, tess_expr *e) {
+    if (e == NULL) return false;
+    if (e->kind == TESS_EXPR_IDENT) {
+        sym_entry *sym = scope_lookup(s->scope, e->as.ident);
+        return sym != NULL && sym->stack_slice;
+    }
+    if (e->kind == TESS_EXPR_ARRAY) return true;
+    if (e->kind == TESS_EXPR_TERNARY)
+        return expr_is_stack_slice(s, e->as.ternary.then_expr) ||
+               expr_is_stack_slice(s, e->as.ternary.else_expr);
+    if (e->kind != TESS_EXPR_SLICE) return false;
+    tess_expr *source = e->as.slice.object;
+    if (source == NULL) return false;
+    if (source->kind == TESS_EXPR_ARRAY) return true;
+    if (source->kind == TESS_EXPR_IDENT) {
+        sym_entry *sym = scope_lookup(s->scope, source->as.ident);
+        const char *type = sym != NULL ? sym->array_type : NULL;
+        return type != NULL && strncmp(type, "slice[", 6) != 0 &&
+               (sym == NULL || !sym->is_parameter);
+    }
+    if (source->kind == TESS_EXPR_MEMBER &&
+        array_type_of_expr(s, source) != NULL &&
+        receiver_class(s, source->as.member.object) == NULL)
+        return true;
+    return expr_is_stack_slice(s, source);
+}
+
+static const char *array_literal_type(tess_sema *s, tess_expr *e) {
+    if (e == NULL || e->kind != TESS_EXPR_ARRAY) return NULL;
+    char type[64];
+    int n = snprintf(type, sizeof type, "int[%zu]", e->as.array.count);
+    if (n < 0 || (size_t)n >= sizeof type) return NULL;
+    return tess_arena_strndup(&s->program->arena, type, (size_t)n);
 }
 
 static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
@@ -2232,6 +2273,9 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         strncmp(st->as.assign.declared_type, "slice[", 6) != 0)
                         scope_lookup_own(s->scope, target->as.ident)->array_type =
                             st->as.assign.declared_type;
+                    else if (value->kind == TESS_EXPR_ARRAY)
+                        scope_lookup_own(s->scope, target->as.ident)->array_type =
+                            array_literal_type(s, value);
                     else if (value->kind == TESS_EXPR_CALL &&
                              value->as.call.callee != NULL &&
                              value->as.call.callee->kind == TESS_EXPR_MEMBER &&
@@ -2242,6 +2286,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                             scope_lookup_own(s->scope, target->as.ident);
                         if (sym != NULL) sym->array_type = "slice[str]";
                     }
+                    sym_entry *declared = scope_lookup_own(
+                        s->scope, target->as.ident);
+                    if (declared != NULL)
+                        declared->stack_slice =
+                            infer_expr_type(s, value) == TYPE_SLICE &&
+                            expr_is_stack_slice(s, value);
                 } else if (visible == NULL || visible->kind != SYM_VAR) {
                     tess_type var_type = infer_expr_type(s, value);
                     tess_class *var_cls = NULL;
@@ -2260,6 +2310,9 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     const char *record_name = record_name_of_expr(s, value);
                     if (record_name != NULL)
                         scope_lookup_own(s->scope, target->as.ident)->record_name = record_name;
+                    if (value->kind == TESS_EXPR_ARRAY)
+                        scope_lookup_own(s->scope, target->as.ident)->array_type =
+                            array_literal_type(s, value);
                     if (value->kind == TESS_EXPR_CALL &&
                         value->as.call.callee != NULL &&
                         value->as.call.callee->kind == TESS_EXPR_MEMBER &&
@@ -2270,6 +2323,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                             scope_lookup_own(s->scope, target->as.ident);
                         if (sym != NULL) sym->array_type = "slice[str]";
                     }
+                    sym_entry *declared = scope_lookup_own(
+                        s->scope, target->as.ident);
+                    if (declared != NULL)
+                        declared->stack_slice =
+                            infer_expr_type(s, value) == TYPE_SLICE &&
+                            expr_is_stack_slice(s, value);
                 } else {
                     /* Existing variable: enforce assignment compatibility. */
                     tess_type target_type = infer_expr_type(s, target);
@@ -2288,6 +2347,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         report(s, st->start, st->end, msg);
                         return false;
                     }
+                    if (visible->type == TYPE_SLICE)
+                        visible->stack_slice = expr_is_stack_slice(s, value);
                 }
             } else {
                 /* Member assignment: the object must resolve, and the field
@@ -2451,6 +2512,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             tess_class *want_cls = NULL;
             tess_type want = type_from_name(s, want_name, &want_cls);
             tess_type got = infer_expr_type(s, st->as.ret);
+            if (s->safe_mode && want == TYPE_SLICE &&
+                expr_is_stack_slice(s, st->as.ret)) {
+                report(s, st->start, st->end,
+                       "cannot return a slice of local storage in `--safe`; it would outlive its backing array");
+                return false;
+            }
             if (!can_assign(want, got) && got != TYPE_NULL) {
                 char msg[256];
                 snprintf(msg, sizeof msg,
@@ -2607,6 +2674,7 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         return false;
                     }
                     const char *record_name = record_type_name(s, m->params[j].type);
+                    scope_lookup_own(s->scope, m->params[j].name)->is_parameter = true;
                     if (record_name != NULL)
                         scope_lookup_own(s->scope, m->params[j].name)->record_name = record_name;
                     if (m->params[j].type != NULL && strchr(m->params[j].type, '[') != NULL)
@@ -2894,6 +2962,7 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     return false;
                 }
                 const char *record_name = record_type_name(s, param->type);
+                scope_lookup_own(s->scope, param->name)->is_parameter = true;
                 if (record_name != NULL)
                     scope_lookup_own(s->scope, param->name)->record_name = record_name;
                 if (param->type != NULL && strchr(param->type, '[') != NULL)

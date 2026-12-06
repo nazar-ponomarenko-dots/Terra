@@ -14,6 +14,7 @@
 [x] - Codegen: range-check signed integer assignments and returns against their target range, including C ABI integer widths.
 [x] - Runtime/codegen: detect overflow and underflow in `--safe` unsigned integer arithmetic and reject out-of-range unsigned narrowing conversions.
 [x] - Codegen: check class references before implicit member and method dereferences in `--safe` mode.
+[x] - Sema: track slices of local backing arrays and reject returning them in `--safe` mode to prevent use-after-return.
 [] - Codegen: add ABI layout assertions for generated C records and document the target/compiler layout assumptions. Defer explicit padding fields until bytewise record comparison or serialization is supported.
 [] - Runtime: add `zl_secure_zero` (volatile loop + asm memory barrier) so Dead Store Elimination cannot remove secret wiping.
 [x] - Build/CLI: force a non-overridable hardening flag profile for `--compile` (`-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=3`).
