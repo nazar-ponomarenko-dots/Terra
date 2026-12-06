@@ -197,9 +197,9 @@ planned here because it changes codegen, IR and language semantics.
   each scalar, pointer, record, or slice local before its first assignment;
   audit array initialization and padding separately.
 - [x] Add `secure_zero(slice[u8])` backed by volatile stores and a compiler
-  memory barrier so dead-store elimination cannot remove secret wiping; safe
-  mode rejects untrusted slices outside `unsafe` and traps on null data with
-  nonzero length.
+  memory barrier (GCC/Clang and MSVC) so dead-store elimination cannot remove
+  secret wiping; safe mode rejects untrusted slices outside `unsafe` and traps
+  on null data with nonzero length.
 - [ ] Emit C99 static assertions (negative-array-size trick) for
   `sizeof(void*)` and every generated struct/record against the compiler's
   computed layout, to catch ABI drift on other targets.
