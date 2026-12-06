@@ -11,7 +11,7 @@
 [x] - Sema: require raw pointer indexing/dereference/arithmetic, native C calls, and inline assembly to be explicitly wrapped in `unsafe { ... }` when compiling with `--safe`.
 [x] - Sema: require `--safe` call sites of functions and methods containing an unsafe block to opt into the same unsafe boundary.
 [x] - Codegen: make `Class.new` and class initializer allocations panic on OOM in `--safe` mode, preventing a silent null result from becoming a null dereference.
-[x] - Codegen: range-check values assigned to signed 8/16/32-bit integer locals, parameters, fields, and function returns in `--safe` mode before C narrowing conversions.
+[x] - Codegen: range-check signed integer assignments and returns when their target type has a narrower range, including C ABI integer widths.
 [x] - Runtime/codegen: detect overflow and underflow in `--safe` unsigned integer arithmetic and reject out-of-range unsigned narrowing conversions.
 [] - Codegen: add ABI layout assertions for generated C records and document the target/compiler layout assumptions. Defer explicit padding fields until bytewise record comparison or serialization is supported.
 [] - Runtime: add `zl_secure_zero` (volatile loop + asm memory barrier) so Dead Store Elimination cannot remove secret wiping.

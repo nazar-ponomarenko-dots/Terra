@@ -206,9 +206,9 @@ planned here because it changes codegen, IR and language semantics.
   methods that contain an `unsafe` block.
 - [x] In `--safe`, make class allocation fail through `terra_panic` on OOM
   instead of returning a null pointer that can later be dereferenced.
-- [x] In `--safe`, check values before converting them to signed `i8`, `i16`,
-  `i32`, `c_schar`, `c_short`, or `c_int` locals, parameters, fields, and
-  function return values.
+- [x] In `--safe`, check values before converting them to signed integer
+  locals, parameters, fields, and return values with narrower destination
+  ranges, including the target C ABI integer widths.
 - [x] In `--safe`, check unsigned arithmetic and narrowing conversions for
   unsigned integer widths through 64 bits.
 - [ ] Emit `default: zl_panic("unreachable enum state")` in every generated

@@ -554,6 +554,18 @@ static bool narrow_signed_bounds(const char *type, const char **min_value,
     if (strcmp(type, "c_int") == 0) {
         *min_value = "INT_MIN"; *max_value = "INT_MAX"; return true;
     }
+    if (strcmp(type, "c_long") == 0) {
+        *min_value = "LONG_MIN"; *max_value = "LONG_MAX"; return true;
+    }
+    if (strcmp(type, "c_longlong") == 0) {
+        *min_value = "LLONG_MIN"; *max_value = "LLONG_MAX"; return true;
+    }
+    if (strcmp(type, "isize") == 0 || strcmp(type, "ptrdiff_t") == 0) {
+        *min_value = "PTRDIFF_MIN"; *max_value = "PTRDIFF_MAX"; return true;
+    }
+    if (strcmp(type, "c_char") == 0) {
+        *min_value = "CHAR_MIN"; *max_value = "CHAR_MAX"; return true;
+    }
     return false;
 }
 
