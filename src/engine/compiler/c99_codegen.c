@@ -692,8 +692,12 @@ static void c99_codegen_assignment_value(c99_codegen *gen,
             append_str(gen, "terra_checked_float_unsigned_narrow((double)(");
             c99_codegen_expr(gen, value);
             append_fprintf(gen, "), %s)", unsigned_max);
-        } else {
+        } else if (expr_is_unsigned_integer(gen, value)) {
             append_str(gen, "terra_checked_unsigned_narrow((unsigned long long)(");
+            c99_codegen_expr(gen, value);
+            append_fprintf(gen, "), %s)", unsigned_max);
+        } else {
+            append_str(gen, "terra_checked_signed_to_unsigned((long long)(");
             c99_codegen_expr(gen, value);
             append_fprintf(gen, "), %s)", unsigned_max);
         }
@@ -3930,6 +3934,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_unsigned_narrow(unsigned long long value, unsigned long long max_value){ if(value > max_value) terra_panic(\"integer conversion out of range\"); return value; }\n"
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_signed_to_unsigned(long long value, unsigned long long max_value){ if(value < 0 || (unsigned long long)value > max_value) terra_panic(\"integer conversion out of range\"); return (unsigned long long)value; }\n"
             "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_float_unsigned_narrow(double value, unsigned long long max_value){ if(!isfinite(value) || value < 0.0 || value >= (double)max_value + 1.0) terra_panic(\"integer conversion out of range\"); return (unsigned long long)value; }\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void* terra_safe_calloc(size_t count, size_t size){\n"
