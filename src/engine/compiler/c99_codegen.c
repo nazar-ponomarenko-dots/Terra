@@ -1497,6 +1497,42 @@ static const char *method_ret_type_name(c99_codegen *gen, tess_expr *obj_expr,
     return NULL;
 }
 
+static const char *fn_param_type_name(c99_codegen *gen, const char *name,
+                                      size_t index) {
+    if (gen == NULL || gen->program == NULL || name == NULL) return NULL;
+    for (size_t i = 0; i < gen->program->count; i++) {
+        tess_stmt *st = gen->program->items[i];
+        if (st != NULL && st->kind == TESS_STMT_FN &&
+            strcmp(st->as.fn.name, name) == 0 &&
+            index < st->as.fn.param_count)
+            return st->as.fn.params[index].type;
+    }
+    return NULL;
+}
+
+static const char *method_param_type_name(c99_codegen *gen, const char *cls,
+                                          const char *method, size_t index) {
+    tess_class *decl = find_class(gen, cls);
+    if (decl == NULL || method == NULL) return NULL;
+    for (size_t i = 0; i < decl->method_count; i++)
+        if (strcmp(decl->methods[i].name, method) == 0 &&
+            index < decl->methods[i].param_count)
+            return decl->methods[i].params[index].type;
+    return NULL;
+}
+
+static const char *call_arg_type_name(c99_codegen *gen, tess_expr *callee,
+                                      size_t index) {
+    if (callee == NULL) return NULL;
+    if (callee->kind == TESS_EXPR_IDENT)
+        return fn_param_type_name(gen, callee->as.ident, index);
+    if (callee->kind == TESS_EXPR_MEMBER) {
+        const char *cls = expr_class(gen, callee->as.member.object);
+        return method_param_type_name(gen, cls, callee->as.member.name, index);
+    }
+    return NULL;
+}
+
 /* Static class of an object expression, or NULL when it is not a known class
  * instance. Handles `self`, tracked variables (including `__auto_type`
  * temporaries holding a member of a class-typed field) and `A.new` values. */
@@ -2081,7 +2117,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                         append_str(gen, "_init_new(");
                         for (size_t i = 0; i < expr->as.call.arg_count; i++) {
                             if (i != 0) append_str(gen, ", ");
-                            if (expr->as.call.args[i]) c99_codegen_expr(gen, expr->as.call.args[i]);
+                            if (expr->as.call.args[i])
+                                c99_codegen_assignment_value(gen,
+                                    method_param_type_name(gen, cls, "init", i),
+                                    expr->as.call.args[i]);
                             else append_str(gen, "NULL");
                         }
                         append_str(gen, ")");
@@ -2208,7 +2247,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     }
                     for (size_t i = 0; i < expr->as.call.arg_count; i++) {
                         append_str(gen, ", ");
-                        if (expr->as.call.args[i]) c99_codegen_expr(gen, expr->as.call.args[i]);
+                        if (expr->as.call.args[i])
+                            c99_codegen_assignment_value(gen,
+                                method_param_type_name(gen, cls, method, i),
+                                expr->as.call.args[i]);
                         else append_str(gen, "NULL");
                     }
                     append_str(gen, ")");
@@ -2374,7 +2416,9 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             for (size_t i = 0; i < expr->as.call.arg_count; i++) {
                 if (i > 0) append_str(gen, ", ");
                 if (expr->as.call.args[i]) {
-                    c99_codegen_expr(gen, expr->as.call.args[i]);
+                    c99_codegen_assignment_value(gen,
+                        call_arg_type_name(gen, expr->as.call.callee, i),
+                        expr->as.call.args[i]);
                 } else {
                     append_str(gen, "NULL");
                 }

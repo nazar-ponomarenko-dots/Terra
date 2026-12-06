@@ -207,7 +207,7 @@ planned here because it changes codegen, IR and language semantics.
 - [x] In `--safe`, make class allocation fail through `terra_panic` on OOM
   instead of returning a null pointer that can later be dereferenced.
 - [x] In `--safe`, check values before converting them to signed integer
-  locals, parameters, fields, and return values against the destination range,
+  arguments, locals, parameters, fields, and return values against the destination range,
   including the target C ABI integer widths.
 - [x] In `--safe`, check unsigned arithmetic and narrowing conversions for
   unsigned integer widths through 64 bits.
