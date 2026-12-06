@@ -179,14 +179,13 @@ planned here because it changes codegen, IR and language semantics.
 - [ ] Lower every expression to ANF/TAC: one side effect per generated C
   statement, explicit temporaries, and no reliance on C's unspecified argument
   and operand evaluation order (`f(g(), h())`, `a[i] = i++`).
-- [ ] Route all signed `+ - * / % << >>` through checked runtime helpers
-  (`zl_add_i32`, `zl_div_i32`, `zl_shl_u32`, ...) covering overflow,
-  division-by-zero, `INT_MIN / -1` and shift-amount bounds; use
-  `__builtin_*_overflow` on GCC/Clang with a pure-C99 unsigned fallback.
-  `--safe` now checks signed binary operations and negation across declared
+- [x] Route signed and unsigned integer `+ - * / % << >>` through checked
+  runtime helpers (`terra_checked_add`, `terra_checked_div`, and their peers)
+  covering overflow, division-by-zero, `INT_MIN / -1`, and shift-amount bounds.
+  `--safe` checks signed binary operations and negation across declared
   integer widths, including narrow result ranges; shift counts are checked
-  against the left operand width. Verify all integer types and side-effect
-  evaluation order as part of the remaining lowering work.
+  against the left operand width. Side-effect evaluation order remains under
+  the ANF/TAC lowering item above.
 - [ ] Check every `double -> int` conversion for NaN and out-of-range values
   per ISO C99 §6.3.1.4 instead of a raw cast. `--safe` now traps for invalid
   `int(float)` conversions and integer destinations; audit remaining lowering.
