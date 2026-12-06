@@ -652,7 +652,7 @@ static unsigned signed_integer_rank(const char *type) {
         return (unsigned)(sizeof(short) * CHAR_BIT);
     if (strcmp(type, "i32") == 0 || strcmp(type, "int32_t") == 0)
         return 32;
-    if (strcmp(type, "c_int") == 0 || strcmp(type, "int") == 0)
+    if (strcmp(type, "c_int") == 0)
         return (unsigned)(sizeof(int) * CHAR_BIT);
     if (strcmp(type, "c_long") == 0 || strcmp(type, "long") == 0)
         return (unsigned)(sizeof(long) * CHAR_BIT);
