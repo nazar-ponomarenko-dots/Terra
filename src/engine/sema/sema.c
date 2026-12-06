@@ -981,13 +981,23 @@ static tess_class *receiver_class(tess_sema *s, tess_expr *obj) {
         return class_from_construction(s, obj);
     if (obj->kind == TESS_EXPR_MEMBER) {
         tess_class *owner = receiver_class(s, obj->as.member.object);
-        if (owner == NULL) return NULL;
-        tess_field *field = class_find_field(owner, obj->as.member.name);
-        if (field != NULL) {
+        const char *field_type = NULL;
+        if (owner != NULL) {
+            tess_field *field = class_find_field(owner, obj->as.member.name);
+            if (field != NULL) field_type = field->type;
+        } else {
+            tess_record *record = record_decl_find(
+                s, record_name_of_expr(s, obj->as.member.object));
+            if (record != NULL) for (size_t i = 0; i < record->field_count; i++)
+                if (strcmp(record->fields[i].name, obj->as.member.name) == 0)
+                    field_type = record->fields[i].type;
+        }
+        if (field_type != NULL) {
             tess_class *field_cls = NULL;
-            if (type_from_name(s, field->type, &field_cls) == TYPE_CLASS)
+            if (type_from_name(s, field_type, &field_cls) == TYPE_CLASS)
                 return field_cls;
         }
+        if (owner == NULL) return NULL;
         tess_method *method = class_find_method(owner, obj->as.member.name);
         if (method != NULL && method->ret_type != NULL) {
             tess_class *return_cls = NULL;

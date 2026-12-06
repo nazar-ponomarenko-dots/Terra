@@ -1488,9 +1488,17 @@ static const char *expr_class(c99_codegen *gen, tess_expr *e) {
     }
     if (e->kind == TESS_EXPR_MEMBER) {
         const char *owner = expr_class(gen, e->as.member.object);
-        if (owner == NULL) return NULL;
-        tess_field *field = find_field(find_class(gen, owner), e->as.member.name);
-        return field != NULL ? field->type : NULL;
+        if (owner != NULL) {
+            tess_field *field = find_field(find_class(gen, owner), e->as.member.name);
+            return field != NULL ? field->type : NULL;
+        }
+        tess_record *record = find_record(
+            gen, expr_record_type(gen, e->as.member.object));
+        if (record != NULL) for (size_t i = 0; i < record->field_count; i++)
+            if (strcmp(record->fields[i].name, e->as.member.name) == 0)
+                return is_class_name(gen, record->fields[i].type)
+                    ? record->fields[i].type : NULL;
+        return NULL;
     }
     if (e->kind == TESS_EXPR_CALL && e->as.call.callee != NULL) {
         const char *ret = NULL;
