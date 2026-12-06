@@ -1285,6 +1285,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                 return false;
             }
             if (!check_expr(s, obj)) return false;
+            if (s->safe_mode && infer_expr_type(s, obj) == TYPE_POINTER &&
+                s->unsafe_depth == 0) {
+                report(s, e->start, e->end,
+                       "raw pointer member access is unchecked in `--safe`; put it inside `unsafe { ... }`");
+                return false;
+            }
 
             /* If the object is a known class, validate the member exists. */
             if (obj->kind == TESS_EXPR_IDENT) {
