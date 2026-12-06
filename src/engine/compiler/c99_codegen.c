@@ -1534,6 +1534,53 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
         }
         case TESS_EXPR_SLICE: {
             tess_expr *sequence = expr->as.slice.object;
+            if (gen->safe) {
+                const char *element = slice_object_element_type(gen, sequence);
+                if (element != NULL) {
+                    append_str(gen, "terra_safe_slice_range((terra_slice)(");
+                    c99_codegen_expr(gen, sequence);
+                    append_str(gen, "), (long long)(");
+                    if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
+                    else append_str(gen, "0");
+                    append_str(gen, "), (long long)(");
+                    if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
+                    else append_str(gen, "0");
+                    append_fprintf(gen, "), %s, sizeof(%s))",
+                                   expr->as.slice.end ? "true" : "false",
+                                   tess_type_to_c(element));
+                    break;
+                }
+                if (expr_is_string_like(gen, sequence)) {
+                    append_str(gen, "terra_safe_string_range(");
+                    c99_codegen_expr(gen, sequence);
+                    append_str(gen, ", (long long)(");
+                    if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
+                    else append_str(gen, "0");
+                    append_str(gen, "), (long long)(");
+                    if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
+                    else append_str(gen, "0");
+                    append_fprintf(gen, "), %s)",
+                                   expr->as.slice.end ? "true" : "false");
+                    break;
+                }
+                if (sequence_length_known(gen, sequence)) {
+                    const char *fixed_element = expr_element_type(gen, sequence);
+                    append_str(gen, "terra_safe_slice_range((terra_slice){ .data = (void*)(");
+                    c99_codegen_expr(gen, sequence);
+                    append_str(gen, "), .len = (size_t)(");
+                    append_sequence_length(gen, sequence);
+                    append_fprintf(gen, ") }, (long long)(");
+                    if (expr->as.slice.start) c99_codegen_expr(gen, expr->as.slice.start);
+                    else append_str(gen, "0");
+                    append_str(gen, "), (long long)(");
+                    if (expr->as.slice.end) c99_codegen_expr(gen, expr->as.slice.end);
+                    else append_str(gen, "0");
+                    append_fprintf(gen, "), %s, sizeof(%s))",
+                                   expr->as.slice.end ? "true" : "false",
+                                   tess_type_to_c(fixed_element));
+                    break;
+                }
+            }
             bool check_bounds = gen->safe && sequence_length_known(gen, sequence);
             if (check_bounds) {
                 append_str(gen, "(terra_check_slice((long long)(");
@@ -3179,6 +3226,27 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    size_t index = (size_t)i;\n"
             "    if(index > SIZE_MAX / element_size) terra_panic(\"slice offset overflow\");\n"
             "    return (unsigned char*)s.data + index * element_size;\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline terra_slice terra_safe_slice_range(terra_slice source, long long start, long long end, bool has_end, size_t element_size){\n"
+            "    if(source.len > (size_t)LLONG_MAX || start < 0 || element_size == 0) terra_panic(\"slice bounds out of range\");\n"
+            "    if(!has_end) end = (long long)source.len;\n"
+            "    if(end < start || (uint64_t)end > source.len) terra_panic(\"slice bounds out of range\");\n"
+            "    if(start > 0 && source.data == NULL) terra_panic(\"slice data is null\");\n"
+            "    size_t offset = (size_t)start;\n"
+            "    if(offset > SIZE_MAX / element_size) terra_panic(\"slice offset overflow\");\n"
+            "    void* data = source.data;\n"
+            "    if(offset != 0) data = (unsigned char*)data + offset * element_size;\n"
+            "    return (terra_slice){ .data = data, .len = (size_t)(end - start) };\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline terra_slice terra_safe_string_range(const char* source, long long start, long long end, bool has_end){\n"
+            "    if(!source) source = \"\";\n"
+            "    size_t length = strlen(source);\n"
+            "    if(length > (size_t)LLONG_MAX || start < 0) terra_panic(\"string slice bounds out of range\");\n"
+            "    if(!has_end) end = (long long)length;\n"
+            "    if(end < start || (uint64_t)end > length) terra_panic(\"string slice bounds out of range\");\n"
+            "    return (terra_slice){ .data = (void*)(source + start), .len = (size_t)(end - start) };\n"
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void terra_check_slice(long long start, long long end, long long n){\n"

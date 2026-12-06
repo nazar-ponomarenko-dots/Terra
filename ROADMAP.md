@@ -198,6 +198,8 @@ planned here because it changes codegen, IR and language semantics.
 - [x] In `--safe`, lower slice indexing through a checked helper that evaluates
   the slice expression once, including function-returned slices and `split()`
   results.
+- [x] In `--safe`, validate slice ranges through the same captured descriptor
+  used to form the resulting slice; string sources are captured once as well.
 - [ ] Emit `default: zl_panic("unreachable enum state")` in every generated
   `switch` over enums/unions.
 - [ ] Add a forced, non-overridable compiler-flag profile for `--compile`:
