@@ -592,6 +592,9 @@ static bool narrow_signed_bounds(const char *type, const char **min_value,
     if (strcmp(type, "i32") == 0) {
         *min_value = "INT32_MIN"; *max_value = "INT32_MAX"; return true;
     }
+    if (strcmp(type, "int") == 0 || strcmp(type, "i64") == 0) {
+        *min_value = "INT64_MIN"; *max_value = "INT64_MAX"; return true;
+    }
     if (strcmp(type, "c_int") == 0) {
         *min_value = "INT_MIN"; *max_value = "INT_MAX"; return true;
     }
@@ -3629,7 +3632,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_unsigned_to_signed_narrow(unsigned long long value, long long max_value){ if(value > (unsigned long long)max_value) terra_panic(\"integer conversion out of range\"); return (long long)value; }\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_float_narrow(double value, long long min_value, long long max_value){\n"
-            "    if(!isfinite(value) || value >= (double)max_value + 1.0 || value <= (double)min_value - 1.0) terra_panic(\"integer conversion out of range\");\n"
+            "    if(!isfinite(value) || value >= (double)max_value + 1.0 || (min_value == LLONG_MIN ? value < (double)min_value : value <= (double)min_value - 1.0)) terra_panic(\"integer conversion out of range\");\n"
             "    return (long long)value;\n"
             "}\n");
         append_str(gen,
