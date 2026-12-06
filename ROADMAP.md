@@ -181,7 +181,8 @@ planned here because it changes codegen, IR and language semantics.
   division-by-zero, `INT_MIN / -1` and shift-amount bounds; use
   `__builtin_*_overflow` on GCC/Clang with a pure-C99 unsigned fallback.
 - [ ] Check every `double -> int` conversion for NaN and out-of-range values
-  per ISO C99 §6.3.1.4 (`zl_f64_to_i32`) instead of a raw cast.
+  per ISO C99 §6.3.1.4 instead of a raw cast. `--safe` now traps for invalid
+  `int(float)` conversions and integer destinations; audit remaining lowering.
 - [ ] Represent every array/buffer/string crossing generated code as a
   bounds-carrying descriptor (`{ptr, len, cap}`), never a bare `T*`; add
   `restrict` where the language proves there is no mutable aliasing.

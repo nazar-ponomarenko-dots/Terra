@@ -2319,6 +2319,12 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     gen->runtime_used |= RT_INT_STR;
                     append_str(gen, "terra_int_from_str");
                 } else if (expr_is_float_like(gen, arg0)) {
+                    if (gen->safe) {
+                        append_str(gen, "terra_checked_float_narrow((double)(");
+                        c99_codegen_expr(gen, arg0);
+                        append_str(gen, "), LLONG_MIN, LLONG_MAX)");
+                        break;
+                    }
                     gen->runtime_used |= RT_INT_FLOAT;
                     append_str(gen, "terra_int_from_float");
                 } else {
