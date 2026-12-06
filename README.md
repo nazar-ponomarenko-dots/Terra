@@ -171,7 +171,7 @@ rm -rf bin/ build/
 | | `--cc <path>` | Select compiler for `--compile` |
 | | `--target <triple>` | Cross-compile with the selected C compiler (needs a sysroot) |
 | | `--freestanding` | Emit a freestanding relocatable object (`.o`) |
-| | `--safe` | Runtime-check arithmetic and indexing (panic instead of UB) |
+| | `--safe` | Check integer arithmetic and known sequence bounds; raw pointers, C FFI, and `asm` remain unchecked |
 | `-q` | `--quiet` | Suppress progress messages |
 | | `--` | Treat all following arguments as paths |
 
