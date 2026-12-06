@@ -59,7 +59,7 @@ Rules of the queue:
 | **0.0.3** | AST optimization passes, initial C99 codegen | 🟢 Released |
 | **0.0.4** | C99 code generation, modular backend architecture, language syntax updates | ✅ Complete |
 | **0.0.5** | Native C headers, clearer declarations, application-oriented control flow and executable builds | ✅ Complete |
-| **0.1 (Current)** | Standard library: Python-style string methods, validated math module, `--safe` runtime checking | 🏗️ In Progress |
+| **0.1** | Standard library: Python-style string methods, validated math module, `--safe` runtime checking, split/join and checked string parsing | ✅ Complete |
 
 ---
 
@@ -67,7 +67,7 @@ Rules of the queue:
 
 Each phase builds upon the previous one while maintaining API/ABI stability.
 
-### Standard library and safe runtime (active direction, 0.1)
+### Standard library and safe runtime (0.1 complete)
 
 - [x] Builtin string methods on string receivers, validated in sema and
   dispatched to selective `terra_str_*` runtime helpers: `len at find count
@@ -81,12 +81,13 @@ Each phase builds upon the previous one while maintaining API/ABI stability.
   on for `str.at()`.
 - [x] Length-aware `put_len` for string literals, preserving embedded NULs.
 - [x] Constant division/modulo-by-zero rejected at compile time.
-- [ ] Typed dynamic collections (`terra_list` with element types, push/pop/
-  get/set/insert/remove/find/sort) built on the existing slice machinery.
-- [ ] String formatting (`format`, `join`, `split`) and number parsing with
-  error reporting instead of silent zeros.
-- [ ] Safe-mode coverage for more expression forms (compound assignment,
-  method call arguments) and a benchmark comparing safe vs. unchecked code.
+- [x] String `split(sep)` and `join(slice, sep)` for round-tripping text
+  without a general-purpose collection type.
+- [x] `int_from_str` and `float_from_str` report success through a boolean
+  result and write the parsed value through an out-pointer; legacy conversions
+  remain available for compatibility.
+- Further safe-mode expression coverage and a safe-vs-unchecked benchmark are
+  follow-up hardening work. Compound assignment is not in the current grammar.
 
 ### Native C and application support (active direction)
 
@@ -622,6 +623,10 @@ terra compile --target aarch64-linux-gnu program.t
 Provide comprehensive standard library and dependency management.
 
 #### 📦 Standard Library Modules
+
+The first 0.2 standard-library increments should be typed dynamic collections
+(beginning with an owned list and push/get/pop) and string formatting. Define
+ownership and allocation-failure behavior before expanding the collection API.
 
 | Module | Description | Status |
 |--------|-------------|--------|

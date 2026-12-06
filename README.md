@@ -39,7 +39,7 @@ Hello there!
 > Terra is a prototype; the language and generated output may change. The
 > project restarted its versioning at **0.1**, so all earlier work is now
 > numbered as the 0.0.x series. Current stage:
-> **0.1 — standard library and safe runtime**.
+> **0.1 — standard library and safe runtime (complete)**. Next: 0.2.
 
 | Version | Milestone | Status |
 |---------|-----------|--------|
@@ -47,8 +47,8 @@ Hello there!
 | 0.0.2 | Diagnostics and test foundation | ✅ |
 | 0.0.3 | Production C99 backend, modular engine | ✅ |
 | 0.0.4 | Native C interop (`import`, `extern fn`, `link`, `--compile`), `fn main`, `for` loops, systems types: arrays, slices, pointers, C-layout `struct`/`union`, `asm` | ✅ |
-| 0.1 | Standard library: string methods, validated `math`, `--safe` arithmetic/indexing, binary/hex literals | 🏗️ current |
-| 0.2 | Broader standard library and package manager | 🔵 planned |
+| 0.1 | Standard library: string methods, validated `math`, `--safe` arithmetic/indexing, binary/hex literals, split/join, checked parsing | ✅ complete |
+| 0.2 | Broader standard library, collections, and package manager | 🏗️ next |
 | 0.3 | Concurrency and parallelism | 🔵 planned |
 | 0.4 | Advanced type system | 🔵 planned |
 | 0.5 | Tooling: LSP, formatter, debugger | 🔵 planned |
@@ -56,7 +56,9 @@ Hello there!
 | 2.0 | Ecosystem: ML, edge and quantum experiments | 🔮 future |
 
 What works now: `put`/`print`/`len`/`str`/`int`/`float`/`assert`/`input`,
-Python-style string methods, native interop via `import "header.h"` with
+Python-style string methods (including `split` and `join`), checked string
+parsing via `int_from_str`/`float_from_str`, native interop via
+`import "header.h"` with
 automatic prototype parsing (functions become callable without `extern fn`,
 see [auto_import.t](examples/auto_import.t), [c_import.t](examples/c_import.t)
 and [c_file.t](examples/c_file.t)), and freestanding objects via

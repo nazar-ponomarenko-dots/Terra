@@ -3365,7 +3365,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "        const char* hit = (lp > 0) ? strstr(p, sep) : NULL;\n"
             "        size_t n = hit ? (size_t)(hit - p) : strlen(p);\n"
             "        out[idx]=(char*)malloc(n + 1);\n"
-            "        if(!out[idx]) return (terra_slice){0};\n"
+            "        if(!out[idx]) { for(size_t j=0; j<idx; j++) free(out[j]); free(out); return (terra_slice){0}; }\n"
             "        memcpy(out[idx], p, n); out[idx][n]='\\0';\n"
             "        idx++;\n"
             "        if(!hit) break;\n"
