@@ -33,6 +33,7 @@ typedef struct {
     unsigned long long runtime_used; // Bitmask of runtime helpers the output references
     bool in_function;          // Currently inside a top-level fn or method body
     bool fn_returns_void;      // The function being generated returns no value
+    const char *fn_return_type; // Declared return type for safe conversions
     bool freestanding;
     bool safe;                 // Emit runtime-checked arithmetic and indexing
 } c99_codegen;

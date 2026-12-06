@@ -204,6 +204,9 @@ planned here because it changes codegen, IR and language semantics.
   assembly to appear in an explicit `unsafe { ... }` block.
 - [x] In `--safe`, make class allocation fail through `terra_panic` on OOM
   instead of returning a null pointer that can later be dereferenced.
+- [x] In `--safe`, check values before converting them to signed `i8`, `i16`,
+  `i32`, `c_schar`, `c_short`, or `c_int` locals, parameters, fields, and
+  function return values.
 - [ ] Emit `default: zl_panic("unreachable enum state")` in every generated
   `switch` over enums/unions.
 - [ ] Add a forced, non-overridable compiler-flag profile for `--compile`:

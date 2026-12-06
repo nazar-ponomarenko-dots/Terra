@@ -234,6 +234,7 @@ static void reset_function_state(c99_codegen *gen) {
     gen->var_count = 0;
     gen->in_function = false;
     gen->fn_returns_void = false;
+    gen->fn_return_type = NULL;
 }
 
 /* C reserves a set of keywords the Tesseract lexer does not, so a Tesseract
@@ -366,6 +367,52 @@ static bool is_pointer_type_name(const char *name) {
     return name != NULL && (strchr(name, '*') != NULL || strcmp(name, "ptr") == 0 ||
         strcmp(name, "c_void") == 0 || strcmp(name, "null") == 0 ||
         strcmp(name, "None") == 0);
+}
+
+/* Signed integer types narrower than Terra's default 64-bit `int` need an
+ * explicit range check before C performs an out-of-range signed conversion. */
+static bool narrow_signed_bounds(const char *type, const char **min_value,
+                                 const char **max_value) {
+    if (type == NULL) return false;
+    if (strncmp(type, "volatile ", 9) == 0) type += 9;
+    if (strcmp(type, "i8") == 0) {
+        *min_value = "INT8_MIN"; *max_value = "INT8_MAX"; return true;
+    }
+    if (strcmp(type, "c_schar") == 0) {
+        *min_value = "SCHAR_MIN"; *max_value = "SCHAR_MAX"; return true;
+    }
+    if (strcmp(type, "i16") == 0) {
+        *min_value = "INT16_MIN"; *max_value = "INT16_MAX"; return true;
+    }
+    if (strcmp(type, "c_short") == 0) {
+        *min_value = "SHRT_MIN"; *max_value = "SHRT_MAX"; return true;
+    }
+    if (strcmp(type, "i32") == 0) {
+        *min_value = "INT32_MIN"; *max_value = "INT32_MAX"; return true;
+    }
+    if (strcmp(type, "c_int") == 0) {
+        *min_value = "INT_MIN"; *max_value = "INT_MAX"; return true;
+    }
+    return false;
+}
+
+static void c99_codegen_assignment_value(c99_codegen *gen,
+                                         const char *target_type,
+                                         tess_expr *value) {
+    const char *min_value = NULL, *max_value = NULL;
+    if (gen->safe && narrow_signed_bounds(target_type, &min_value, &max_value)) {
+        if (expr_is_float_like(gen, value)) {
+            append_str(gen, "terra_checked_float_narrow((double)(");
+            c99_codegen_expr(gen, value);
+            append_fprintf(gen, "), %s, %s)", min_value, max_value);
+        } else {
+            append_str(gen, "terra_checked_narrow((long long)(");
+            c99_codegen_expr(gen, value);
+            append_fprintf(gen, "), %s, %s)", min_value, max_value);
+        }
+    } else {
+        c99_codegen_expr(gen, value);
+    }
 }
 
 static const char *float_c_type(const char *name) {
@@ -2254,6 +2301,23 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
         case TESS_STMT_ASSIGN: {
             append_indent(gen);
             if (stmt->as.assign.target && stmt->as.assign.value) {
+                const char *target_type = stmt->as.assign.declared_type;
+                if (target_type == NULL &&
+                    stmt->as.assign.target->kind == TESS_EXPR_IDENT)
+                    target_type = get_var_class(
+                        gen, stmt->as.assign.target->as.ident);
+                if (target_type == NULL &&
+                    stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
+                    gen->current_class != NULL) {
+                    tess_field *field = find_field(
+                        find_class(gen, gen->current_class),
+                        stmt->as.assign.target->as.ident);
+                    if (field != NULL) target_type = field->type;
+                }
+                if (target_type == NULL &&
+                    stmt->as.assign.target->kind == TESS_EXPR_MEMBER)
+                    target_type = member_field_type(gen,
+                                                    stmt->as.assign.target);
                 bool target_emitted = false;
                 bool array_initializer = false;
                 /* Declare new bare variables on first assignment. */
@@ -2314,6 +2378,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                                     stmt->as.assign.value->kind == TESS_EXPR_ARRAY;
                                 if (is_record_name(gen, stmt->as.assign.declared_type))
                                     record_var_class(gen, name, stmt->as.assign.declared_type);
+                                else if (stmt->as.assign.declared_type != NULL)
+                                    record_var_class(gen, name, stmt->as.assign.declared_type);
                             } else {
                                 append_fprintf(gen, "%s ", expr_type_name(gen, stmt->as.assign.value));
                                 append_ident(gen, name);
@@ -2337,6 +2403,9 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         record_var_class(gen, stmt->as.assign.target->as.ident,
                                          stmt->as.assign.value->as.record_init.type_name);
                     if (is_record_name(gen, stmt->as.assign.declared_type))
+                        record_var_class(gen, stmt->as.assign.target->as.ident,
+                                         stmt->as.assign.declared_type);
+                    else if (stmt->as.assign.declared_type != NULL)
                         record_var_class(gen, stmt->as.assign.target->as.ident,
                                          stmt->as.assign.declared_type);
                     if (stmt->as.assign.declared_type != NULL &&
@@ -2517,7 +2586,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     strchr(stmt->as.assign.declared_type, '[') != NULL)) {
                     c99_codegen_array_initializer(gen, stmt->as.assign.value);
                 } else {
-                    c99_codegen_expr(gen, stmt->as.assign.value);
+                    c99_codegen_assignment_value(gen, target_type,
+                                                 stmt->as.assign.value);
                 }
                 append_str(gen, ";\n");
             } else {
@@ -2614,7 +2684,9 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     append_str(gen, "return;\n");
                 } else {
                     append_str(gen, "return ");
-                    if (stmt->as.ret) c99_codegen_expr(gen, stmt->as.ret);
+                    if (stmt->as.ret)
+                        c99_codegen_assignment_value(gen, gen->fn_return_type,
+                                                     stmt->as.ret);
                     else append_str(gen, "0");
                     append_str(gen, ";\n");
                 }
@@ -2697,8 +2769,12 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
             record_var_class(gen, param->name, "str");
         } else if (is_float_type_name(param->type)) {
             record_var_class(gen, param->name, "float");
-        } else if (is_record_name(gen, param->type)) {
-            record_var_class(gen, param->name, param->type);
+        } else if (param->type) {
+            const char *min_value, *max_value;
+            if (narrow_signed_bounds(param->type, &min_value, &max_value))
+                record_var_class(gen, param->name, param->type);
+            else if (is_record_name(gen, param->type))
+                record_var_class(gen, param->name, param->type);
         }
         /* Mark all parameters as declared so they don't get __auto_type */
         mark_declared_var(gen, param->name);
@@ -2712,6 +2788,7 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
                        strcmp(method->ret_type, "null") == 0;
     gen->in_function = true;
     gen->fn_returns_void = method_void;
+    gen->fn_return_type = method->ret_type;
     if (method_void) append_str(gen, "void ");
     else { append_return_type(gen, method->ret_type); append_str(gen, " "); }
     append_ident(gen, cls->name);
@@ -2786,6 +2863,7 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
                         strcmp(fn->as.fn.ret_type, "null") == 0;
     gen->in_function = true;
     gen->fn_returns_void = returns_void;
+    gen->fn_return_type = fn->as.fn.ret_type;
     if (!gen->freestanding) append_str(gen, "static ");
     if (returns_void) append_str(gen, "void ");
     else { append_return_type(gen, fn->as.fn.ret_type); append_str(gen, " "); }
@@ -2803,6 +2881,13 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
             record_var_class(gen, fn->as.fn.params[i].name, "str");
         if (is_float_type_name(fn->as.fn.params[i].type))
             record_var_class(gen, fn->as.fn.params[i].name, "float");
+        else if (fn->as.fn.params[i].type) {
+            const char *min_value, *max_value;
+            if (narrow_signed_bounds(fn->as.fn.params[i].type,
+                                     &min_value, &max_value))
+                record_var_class(gen, fn->as.fn.params[i].name,
+                                 fn->as.fn.params[i].type);
+        }
         if (is_record_name(gen, fn->as.fn.params[i].type))
             record_var_class(gen, fn->as.fn.params[i].name,
                              fn->as.fn.params[i].type);
@@ -3223,6 +3308,16 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED TERRA_NORETURN static void terra_panic(const char* msg){ fprintf(stderr, \"runtime error: %s\\n\", msg); abort(); }\n");
     }
     if (gen->safe) {
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_narrow(long long value, long long min_value, long long max_value){\n"
+            "    if(value < min_value || value > max_value) terra_panic(\"integer conversion out of range\");\n"
+            "    return value;\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_float_narrow(double value, long long min_value, long long max_value){\n"
+            "    if(!isfinite(value) || value >= (double)max_value + 1.0 || value <= (double)min_value - 1.0) terra_panic(\"integer conversion out of range\");\n"
+            "    return (long long)value;\n"
+            "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void* terra_safe_calloc(size_t count, size_t size){\n"
             "    void* p = calloc(count, size);\n"
