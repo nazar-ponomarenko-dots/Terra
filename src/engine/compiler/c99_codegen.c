@@ -324,6 +324,9 @@ static const char *method_ret_type_name(c99_codegen *gen, tess_expr *obj_expr,
                                         const char *method_name);
 static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr);
 static void c99_codegen_array_initializer(c99_codegen *gen, tess_expr *expr);
+static void c99_codegen_typed_array_initializer(c99_codegen *gen,
+                                                tess_expr *expr,
+                                                const char *array_type);
 static const char *tess_type_to_c(const char *tess_type);
 static const char *expr_element_type(c99_codegen *gen, tess_expr *expr);
 static const char *expr_record_type(c99_codegen *gen, tess_expr *expr);
@@ -2041,15 +2044,33 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
         case TESS_EXPR_RECORD_INIT: {
             append_str(gen, "("); append_str(gen, expr->as.record_init.type_name);
             append_str(gen, "){ ");
+            tess_record *record = find_record(
+                gen, expr->as.record_init.type_name);
             for (size_t i = 0; i < expr->as.record_init.count; i++) {
                 if (i) append_str(gen, ", ");
                 append_str(gen, "."); append_ident(gen, expr->as.record_init.names[i]);
                 append_str(gen, " = ");
-                if (expr->as.record_init.values[i] != NULL &&
-                    expr->as.record_init.values[i]->kind == TESS_EXPR_ARRAY)
-                    c99_codegen_array_initializer(gen, expr->as.record_init.values[i]);
+                const char *field_type = NULL;
+                if (record != NULL) {
+                    for (size_t j = 0; j < record->field_count; j++) {
+                        if (strcmp(record->fields[j].name,
+                                   expr->as.record_init.names[i]) == 0) {
+                            field_type = record->fields[j].type;
+                            break;
+                        }
+                    }
+                }
+                tess_expr *value = expr->as.record_init.values[i];
+                if (field_type != NULL && value != NULL &&
+                    value->kind == TESS_EXPR_ARRAY &&
+                    strchr(field_type, '[') != NULL)
+                    c99_codegen_typed_array_initializer(gen, value, field_type);
+                else if (field_type != NULL)
+                    c99_codegen_assignment_value(gen, field_type, value);
+                else if (value != NULL && value->kind == TESS_EXPR_ARRAY)
+                    c99_codegen_array_initializer(gen, value);
                 else
-                    c99_codegen_expr(gen, expr->as.record_init.values[i]);
+                    c99_codegen_expr(gen, value);
             }
             append_str(gen, " }");
             break;
