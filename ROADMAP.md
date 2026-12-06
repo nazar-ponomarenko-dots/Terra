@@ -206,7 +206,8 @@ planned here because it changes codegen, IR and language semantics.
   terminates via `abort()`; no `setjmp`/`longjmp`-based recovery.
 - [x] In `--safe`, lower slice indexing through a checked helper that evaluates
   the slice expression once, including function-returned slices and `split()`
-  results; reject unsigned indices above `LLONG_MAX` before signed conversion.
+  results; reject unsigned indices above `LLONG_MAX` before signed conversion
+  and retain slice lengths as `size_t` during bounds checks.
 - [x] In `--safe`, validate slice ranges through the same captured descriptor
   used to form the resulting slice; string sources are captured once as well.
 - [x] In `--safe`, require raw pointer operations, native C calls, and inline
