@@ -1,21 +1,71 @@
-# Terra Design Document
+# Terra Design Direction
 
-**Python-like Convenience | C-level Speed**
-Terra provides high-level development ease while maintaining the maximum performance of low-level code.
+Terra aims for source code that is easy to scan, safe by default, and useful
+for general application development. These are design goals, not claims about
+the current prototype.
 
-# Project Idea - "Trust No One"
-Security is achieved not through compiler constraints, but through **Architectural Isolation**:
-1. **Data Trust**: Input data is strictly validated during the parsing stage.
-2. **Memory Trust**: The use of **Arena Allocation** eliminates "wild" heap usage and memory access errors.
-3. **Logic Trust**: Semantic analysis serves as a mandatory "checkpoint" before code generation.
+## Readability
 
-# Architecture Pipeline
-1. **Frontend**: Lexer & Parser → AST (Syntax Convenience).
-2. **Middle-end**: Semantics Pass → Type & Scope Check (Architectural Security).
-3. **Backend**: Codegen / VM → Execution (C-level Speed).
+- Prefer explicit declarations: `class`, `fn`, and `let`.
+- Use `->` for a function return type and omit parentheses around `if` and
+  `while` conditions.
+- Keep one conventional spelling for each operation. Older spellings remain
+  accepted while the language is experimental, but new examples should use the
+  preferred form.
+- Keep blocks explicit with braces. Semicolons currently terminate simple
+  statements; removing them requires newline-aware parsing and a separate
+  language decision.
 
-# Quality Standards
-- **Memory**: Arena-First. Prohibition of manual `free()` for AST objects.
-- **Complexity**: Target algorithm complexity is $O(n)$.
-- **Standard**: Strict adherence to C23.
-- **Reliability**: No `assert()` in production; structured error handling.
+Preferred example:
+
+```tesseract
+class Counter {
+    value: i32;
+
+    fn increment() -> i32 {
+        self.value = self.value + 1;
+        return self.value;
+    }
+}
+
+fn main() {
+    let counter = Counter.new;
+    if counter.value == 0 {
+        put(counter.increment());
+    }
+}
+```
+
+## Safety
+
+Safety must come from enforceable language and compiler guarantees, not from
+labels such as “safe” or assumptions about parsing. The intended order is:
+
+1. Make generated code evaluate each source expression exactly once and avoid
+   undefined behavior in arithmetic, conversions, indexing, and layout.
+2. Define initialization, value ownership, and lifetimes before adding managed
+   collections or concurrency.
+3. Keep native C calls, raw pointers, and inline assembly as explicit unsafe
+   boundaries with documented obligations.
+4. Make recoverable failures explicit in types; keep fatal panics distinct.
+5. Verify these properties across compilers and targets with automated builds,
+   sanitizers, and generated-code checks.
+
+The current `--safe` option checks selected integer operations and sequence
+indices. It does not provide complete memory safety: raw pointers, native C,
+inline assembly, lifetime errors, and all generated-code undefined behavior
+are not yet covered. C interoperation and freestanding output remain
+target-specific escape hatches.
+
+## Current implementation shape
+
+The prototype uses a lexer and parser to build an AST, a semantic analysis
+pass, then a C code generator. It is not yet a verified IR pipeline. The
+compiler is written in C, and generated programs use C99-compatible code plus
+platform-specific runtime or toolchain features where needed.
+
+Terra is not yet suitable for writing arbitrary software without relying on C
+or the host platform: Tesseract module imports, a complete standard library,
+managed collections, package management, and a complete ownership model are
+still missing. Roadmap priorities should close these foundational gaps before
+promising production readiness.

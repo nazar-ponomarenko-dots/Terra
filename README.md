@@ -9,16 +9,17 @@ a fork based on https://github.com/TheTesseractProject/tract
 > This project is currently under active development. Features and documentation may change frequently. At the moment the language is not ready for full-fledged work, it is a prototype.
 
 ```tesseract
-TesseractClass {
+class TesseractClass {
     a: int;
     b: str;
-    hi {
-         put("Hello there!");
+
+    fn hi() {
+        put("Hello there!");
     }
 }
 
-Class = TesseractClass.new;
-Class.hi;
+let instance = TesseractClass.new;
+instance.hi();
 ```
 
 ```txt
@@ -40,6 +41,21 @@ Hello there!
 > project restarted its versioning at **0.1**, so all earlier work is now
 > numbered as the 0.0.x series. Current stage:
 > **0.1 — standard library and safe runtime (complete)**. Next: 0.2.
+
+Preferred syntax uses explicit `class` and `fn` declarations, `->` for
+function return types, and conditions without mandatory parentheses. The
+older class shorthand, `:` return types, and parenthesized conditions still
+parse for compatibility. Semicolons remain required at statement boundaries.
+
+```tesseract
+fn max(a: int, b: int) -> int {
+    if a > b {
+        return a;
+    } else {
+        return b;
+    }
+}
+```
 
 | Version | Milestone | Status |
 |---------|-----------|--------|

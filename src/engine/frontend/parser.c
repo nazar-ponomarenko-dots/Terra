@@ -933,14 +933,14 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {
     if (p->cur.kind == TESS_TOK_KW_IF) {
         uint32_t start = (uint32_t)p->cur.start;
         advance(p);
-        if (!expect(p, TESS_TOK_LPAREN, "`(` after `if`")) {
-            return NULL;
-        }
+        bool parenthesized = p->cur.kind == TESS_TOK_LPAREN;
+        if (parenthesized) advance(p);
         tess_expr *cond = parse_expr(p);
         if (cond == NULL) {
             return NULL;
         }
-        if (!expect(p, TESS_TOK_RPAREN, "`)` after the condition")) {
+        if (parenthesized &&
+            !expect(p, TESS_TOK_RPAREN, "`)` after the condition")) {
             return NULL;
         }
         tess_stmt *then_branch = parse_statement(p);
@@ -968,14 +968,14 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {
     if (p->cur.kind == TESS_TOK_KW_WHILE) {
         uint32_t start = (uint32_t)p->cur.start;
         advance(p);
-        if (!expect(p, TESS_TOK_LPAREN, "`(` after `while`")) {
-            return NULL;
-        }
+        bool parenthesized = p->cur.kind == TESS_TOK_LPAREN;
+        if (parenthesized) advance(p);
         tess_expr *cond = parse_expr(p);
         if (cond == NULL) {
             return NULL;
         }
-        if (!expect(p, TESS_TOK_RPAREN, "`)` after the condition")) {
+        if (parenthesized &&
+            !expect(p, TESS_TOK_RPAREN, "`)` after the condition")) {
             return NULL;
         }
         tess_stmt *body = parse_statement(p);
@@ -1147,9 +1147,20 @@ static bool parse_field(tess_parser *p, tess_vec *fields) {
 }
 
 static bool parse_method(tess_parser *p, tess_vec *methods) {
+    bool explicit_fn = p->cur.kind == TESS_TOK_KW_FN;
+    if (explicit_fn) advance(p);
+    if (p->cur.kind != TESS_TOK_IDENT) {
+        fail_at(p, "expected a method name", p->cur.start, p->cur.end);
+        return false;
+    }
     tess_token name_tok = p->cur;
     advance(p);
     tess_vec params = {0};
+    if (explicit_fn && p->cur.kind != TESS_TOK_LPAREN) {
+        fail_at(p, "a `fn` method must declare its parameter list",
+                p->cur.start, p->cur.end);
+        return false;
+    }
     if (p->cur.kind == TESS_TOK_LPAREN) {
         advance(p);
         if (p->cur.kind != TESS_TOK_RPAREN) {
@@ -1188,9 +1199,9 @@ static bool parse_method(tess_parser *p, tess_vec *methods) {
         }
     }
     char *ret_type = NULL;
-    if (p->cur.kind == TESS_TOK_COLON) {
+    if (p->cur.kind == TESS_TOK_COLON || p->cur.kind == TESS_TOK_ARROW) {
         advance(p);
-        ret_type = parse_type_name(p, "expected a return type after `:`");
+        ret_type = parse_type_name(p, "expected a return type after `:` or `->`");
         if (ret_type == NULL) return false;
     }
 
@@ -1213,6 +1224,11 @@ static bool parse_method(tess_parser *p, tess_vec *methods) {
 }
 
 static tess_stmt *parse_class(tess_parser *p) {
+    if (p->cur.kind == TESS_TOK_KW_CLASS) advance(p);
+    if (p->cur.kind != TESS_TOK_IDENT) {
+        fail_at(p, "expected a class name", p->cur.start, p->cur.end);
+        return NULL;
+    }
     tess_token name_tok = p->cur;
     advance(p);
     
@@ -1233,7 +1249,10 @@ static tess_stmt *parse_class(tess_parser *p) {
             advance(p);
             continue;
         }
-        if (p->cur.kind != TESS_TOK_IDENT) {
+        if (p->cur.kind == TESS_TOK_KW_FN) {
+            if (!parse_method(p, &methods)) return NULL;
+            continue;
+        } else if (p->cur.kind != TESS_TOK_IDENT) {
             fail_at(p, "expected a field or method declaration", p->cur.start,
                     p->cur.end);
             return NULL;
@@ -1500,9 +1519,9 @@ static tess_stmt *parse_fn(tess_parser *p, bool external) {
     if (!expect(p, TESS_TOK_RPAREN, "`)` after the parameters")) return NULL;
 
     char *ret_type = NULL;
-    if (p->cur.kind == TESS_TOK_COLON) {
+    if (p->cur.kind == TESS_TOK_COLON || p->cur.kind == TESS_TOK_ARROW) {
         advance(p);
-        ret_type = parse_type_name(p, "expected a return type after `:`");
+        ret_type = parse_type_name(p, "expected a return type after `:` or `->`");
         if (ret_type == NULL) return NULL;
         /* C's explicit `void` return is the language's no-value return. */
         if (external && strcmp(ret_type, "void") == 0) ret_type = NULL;
@@ -1602,6 +1621,8 @@ tess_program *tess_parse(const char *src, size_t len, const char *path) {
             stmt = parse_fn(&p, false);
         } else if (p.cur.kind == TESS_TOK_KW_EXTERN) {
             stmt = parse_fn(&p, true);
+        } else if (p.cur.kind == TESS_TOK_KW_CLASS) {
+            stmt = parse_class(&p);
         } else if (p.cur.kind == TESS_TOK_KW_STRUCT || p.cur.kind == TESS_TOK_KW_UNION) {
             stmt = parse_record(&p);
         } else {

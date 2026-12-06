@@ -45,6 +45,7 @@ static tess_token_kind keyword_kind(const tess_lexer *lx, size_t start,
     if (lexeme_is(lx, start, end, "volatile")) return TESS_TOK_KW_VOLATILE;
     if (lexeme_is(lx, start, end, "struct")) return TESS_TOK_KW_STRUCT;
     if (lexeme_is(lx, start, end, "union")) return TESS_TOK_KW_UNION;
+    if (lexeme_is(lx, start, end, "class")) return TESS_TOK_KW_CLASS;
     return TESS_TOK_IDENT;
 }
 
@@ -272,7 +273,9 @@ bool tess_lexer_next(tess_lexer *lx, tess_token *out) {
         case '?': return one(lx, out, TESS_TOK_QUESTION, 1);
         case '~': return one(lx, out, TESS_TOK_TILDE, 1);
         case '+': return one(lx, out, TESS_TOK_PLUS, 1);
-        case '-': return one(lx, out, TESS_TOK_MINUS, 1);
+        case '-':
+            if (has_next && n == '>') return one(lx, out, TESS_TOK_ARROW, 2);
+            return one(lx, out, TESS_TOK_MINUS, 1);
         case '*': return one(lx, out, TESS_TOK_STAR, 1);
         case '%': return one(lx, out, TESS_TOK_PERCENT, 1);
         case '^': return one(lx, out, TESS_TOK_CARET, 1);
@@ -340,6 +343,8 @@ const char *tess_token_kind_name(tess_token_kind kind) {
         case TESS_TOK_RBRACKET: return "`]`";
         case TESS_TOK_KW_STRUCT: return "`struct`";
         case TESS_TOK_KW_UNION: return "`union`";
+        case TESS_TOK_KW_CLASS: return "`class`";
+        case TESS_TOK_ARROW: return "`->`";
         case TESS_TOK_QUESTION: return "`?`";
         case TESS_TOK_BANG: return "`!`";
         case TESS_TOK_EQ: return "`=`";

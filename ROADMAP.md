@@ -11,12 +11,12 @@
 
 ### Core Principles
 
-Every release adheres to these principles:
+Every release should follow these principles:
 
-1. **Nothing gets slower** — performance must match or exceed previous releases
-2. **Measure against rivals** — benchmarked against GCC, Clang on identical hardware
-3. **Backward compatibility** — old programs continue working without modifications
-4. **Production-ready quality** — stability, documentation, and testing at every stage
+1. **Correctness before speed** — performance claims require reproducible benchmarks.
+2. **Safety claims match guarantees** — document unsupported and unsafe cases.
+3. **Compatibility is deliberate** — syntax can change during the prototype stage; stable compatibility begins only after the language is specified.
+4. **Useful software before speculative scope** — build and maintain real applications before promising broad platform or ecosystem support.
 
 ---
 
@@ -24,10 +24,37 @@ Every release adheres to these principles:
 
 | Priority | Area | Description |
 |----------|------|-------------|
-| 🔥 **Critical** | Compilation Speed | Fast compilation for projects from 1K to 100K LOC |
-| ⚡ **High** | Code Generation | C99 backend, cross-compilation, WebAssembly (future) |
-| 🌐 **High** | Cross-Platform Support | x86_64, ARM64, RISC-V with automated CI |
-| 🛠️ **Medium** | IDE Integration | LSP server, debugger, profiler, package manager |
+| 🔥 **Critical** | Compiler correctness and safety | Defined evaluation order, generated-C UB prevention, memory ownership, explicit unsafe boundaries |
+| ⚡ **High** | Readable language and useful libraries | Consistent syntax, modules, standard APIs, collections, file and process support |
+| 🌐 **High** | Application portability | Supported target matrix, reproducible builds, CI across compilers and platforms |
+| 🛠️ **Later** | Developer tools and ecosystem | Formatter, LSP, debugger, package manager after language semantics stabilize |
+
+## 🎯 Product Direction and Near-Term Order
+
+Terra is not yet a language for writing arbitrary software independently of C
+or the host platform. The prototype lacks a complete ownership model,
+Tesseract module imports, a broad standard library, and mature cross-platform
+build tooling. “Maximum safety” is a goal, not a property of the current
+`--safe` flag.
+
+Prioritize the work in this order:
+
+1. **Readable, consistent syntax.** New code uses explicit `class`/`fn`,
+   `->` return types, and unparenthesized conditions. Preserve old spellings
+   during the prototype stage and provide a formatter before considering
+   removal.
+2. **Compiler correctness and memory safety.** Define evaluation order,
+   eliminate generated-C undefined behavior, then choose ownership and
+   lifetime rules before adding dynamic collections or concurrency.
+3. **Practical general-purpose development.** Add modules, a coherent standard
+   library, file/process/network APIs, package management, and supported target
+   toolchains based on real application examples.
+4. **Explicit unsafe boundaries.** Keep raw pointers, C FFI, and inline
+   assembly available for systems work, but document and isolate their safety
+   obligations.
+
+Do not treat LSP, concurrency, advanced type features, or speculative platform
+experiments as substitutes for these foundations.
 
 ---
 

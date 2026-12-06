@@ -3142,12 +3142,14 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_mul(long long a, long long b){\n"
-            "    if(a == 0 || b == 0) return 0;\n"
-            "    if(a == -1){ if(b == LLONG_MIN) terra_panic(\"integer overflow\"); return -b; }\n"
-            "    if(b == -1){ if(a == LLONG_MIN) terra_panic(\"integer overflow\"); return -a; }\n"
-            "    long long r = a * b;\n"
-            "    if(r / b != a) terra_panic(\"integer overflow\");\n"
-            "    return r;\n"
+            "    if(a > 0){\n"
+            "        if((b > 0 && a > LLONG_MAX / b) ||\n"
+            "           (b < 0 && b < LLONG_MIN / a)) terra_panic(\"integer overflow\");\n"
+            "    } else if(a < 0){\n"
+            "        if((b > 0 && a < LLONG_MIN / b) ||\n"
+            "           (b < 0 && b < LLONG_MAX / a)) terra_panic(\"integer overflow\");\n"
+            "    }\n"
+            "    return a * b;\n"
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_div(long long a, long long b){\n"
@@ -3170,7 +3172,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_shr(long long a, long long b){\n"
             "    if(b < 0 || b >= 64) terra_panic(\"shift count out of range\");\n"
-            "    return a >> b;\n"
+            "    if(a >= 0) return a >> (unsigned)b;\n"
+            "    return -1 - (long long)((~(uint64_t)a) >> (unsigned)b);\n"
             "}\n");
     }
     if (gen->runtime_used & RT_STR_AT) {
