@@ -218,8 +218,8 @@ planned here because it changes codegen, IR and language semantics.
   instead of returning a null pointer that can later be dereferenced.
 - [x] In `--safe`, check values before converting them to signed integer
   arguments, locals, parameters, fields and record initializers, array
-  elements, array initializers, and return values against the destination
-  range, including the target C ABI integer widths.
+  elements, array initializers, loop-step assignments, and return values
+  against the destination range, including the target C ABI integer widths.
 - [x] In `--safe`, check unsigned arithmetic and narrowing conversions for
   unsigned integer widths through 64 bits, including negative signed-to-
   unsigned conversions.

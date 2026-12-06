@@ -2112,9 +2112,26 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
         case TESS_EXPR_ASSIGN: {
             /* Assignment expressions are parenthesized by their surrounding
              * C context when required by the AST's precedence. */
+            const char *target_type = NULL;
+            tess_expr *target = expr->as.assign.target;
+            if (target != NULL && target->kind == TESS_EXPR_IDENT) {
+                target_type = get_var_class(gen, target->as.ident);
+                if (target_type == NULL && gen->current_class != NULL) {
+                    tess_field *field = find_field(
+                        find_class(gen, gen->current_class),
+                        target->as.ident);
+                    if (field != NULL) target_type = field->type;
+                }
+            } else if (target != NULL && target->kind == TESS_EXPR_MEMBER) {
+                target_type = member_field_type(gen, target);
+            } else if (target != NULL && target->kind == TESS_EXPR_INDEX) {
+                target_type = expr_element_type(gen,
+                                                target->as.index.object);
+            }
             c99_codegen_expr(gen, expr->as.assign.target);
             append_str(gen, " = ");
-            c99_codegen_expr(gen, expr->as.assign.value);
+            c99_codegen_assignment_value(gen, target_type,
+                                         expr->as.assign.value);
             break;
         }
         case TESS_EXPR_MEMBER: {
