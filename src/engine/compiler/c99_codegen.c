@@ -443,6 +443,18 @@ static const char *expr_unsigned_max(c99_codegen *gen, tess_expr *expr) {
                 expr->as.call.callee->as.member.name);
     } else if (expr->kind == TESS_EXPR_UNARY) {
         return expr_unsigned_max(gen, expr->as.unary.operand);
+    } else if (expr->kind == TESS_EXPR_TERNARY) {
+        const char *left = expr_unsigned_max(gen, expr->as.ternary.then_expr);
+        const char *right = expr_unsigned_max(gen, expr->as.ternary.else_expr);
+        bool left_unsigned = expr_is_unsigned_integer(gen,
+                                                     expr->as.ternary.then_expr);
+        bool right_unsigned = expr_is_unsigned_integer(gen,
+                                                      expr->as.ternary.else_expr);
+        if (left_unsigned && right_unsigned)
+            return unsigned_max_rank(left) >= unsigned_max_rank(right)
+                ? left : right;
+        if (left_unsigned) return left;
+        if (right_unsigned) return right;
     } else if (expr->kind == TESS_EXPR_BINARY) {
         if (expr->as.binary.op == TESS_BIN_SHL ||
             expr->as.binary.op == TESS_BIN_SHR)
@@ -485,6 +497,9 @@ static bool expr_is_unsigned_integer(c99_codegen *gen, tess_expr *expr) {
         return expr_is_unsigned_integer(gen, expr->as.binary.lhs) ||
                expr_is_unsigned_integer(gen, expr->as.binary.rhs);
     }
+    if (expr->kind == TESS_EXPR_TERNARY)
+        return expr_is_unsigned_integer(gen, expr->as.ternary.then_expr) ||
+               expr_is_unsigned_integer(gen, expr->as.ternary.else_expr);
     if (expr->kind == TESS_EXPR_CALL && expr->as.call.callee != NULL) {
         const char *ret = NULL;
         if (expr->as.call.callee->kind == TESS_EXPR_IDENT)
@@ -525,8 +540,17 @@ static const char *expr_unsigned_type_name(c99_codegen *gen,
     }
     if (expr->kind == TESS_EXPR_UNARY)
         return expr_unsigned_type_name(gen, expr->as.unary.operand);
-    if (expr->kind == TESS_EXPR_TERNARY)
-        return expr_unsigned_type_name(gen, expr->as.ternary.then_expr);
+    if (expr->kind == TESS_EXPR_TERNARY) {
+        const char *left = expr_unsigned_type_name(gen,
+                                                   expr->as.ternary.then_expr);
+        const char *right = expr_unsigned_type_name(gen,
+                                                    expr->as.ternary.else_expr);
+        if (left == NULL) return right;
+        if (right == NULL) return left;
+        return unsigned_max_rank(unsigned_type_max(left)) >=
+                       unsigned_max_rank(unsigned_type_max(right))
+                   ? left : right;
+    }
     if (expr->kind == TESS_EXPR_BINARY) {
         bool bitwise = expr->as.binary.op == TESS_BIN_BIT_OR ||
                        expr->as.binary.op == TESS_BIN_BIT_XOR ||
@@ -806,6 +830,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             return expr_type_name(gen, expr->as.unary.operand);
         }
         case TESS_EXPR_TERNARY:
+            if (expr_is_unsigned_integer(gen, expr))
+                return "unsigned long long";
             return expr_type_name(gen, expr->as.ternary.then_expr);
         case TESS_EXPR_ARRAY: return array_is_float(gen, expr) ? "double*" : "int64_t*";
         case TESS_EXPR_SLICE: return "terra_slice";
