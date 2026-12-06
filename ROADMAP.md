@@ -186,9 +186,10 @@ planned here because it changes codegen, IR and language semantics.
 - [ ] Represent every array/buffer/string crossing generated code as a
   bounds-carrying descriptor (`{ptr, len, cap}`), never a bare `T*`; add
   `restrict` where the language proves there is no mutable aliasing.
-- [ ] Zero-initialize every generated local (`= {0}`) and turn hidden struct
-  padding into explicit zero-filled `uint8_t _padN[...]` fields so padding
-  bytes never leak through `memcmp` or I/O.
+- [ ] Zero-initialize every generated local and turn hidden struct padding
+  into explicit zero-filled `uint8_t _padN[...]` fields. `--safe` now zeroes
+  each scalar, pointer, record, or slice local before its first assignment;
+  audit array initialization and padding separately.
 - [x] Add `secure_zero(slice[u8])` backed by volatile stores and a compiler
   memory barrier so dead-store elimination cannot remove secret wiping.
 - [ ] Emit C99 static assertions (negative-array-size trick) for

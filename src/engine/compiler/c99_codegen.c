@@ -2668,6 +2668,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                                                     stmt->as.assign.target);
                 bool target_emitted = false;
                 bool array_initializer = false;
+                bool new_local = false;
                 /* Declare new bare variables on first assignment. */
                 if (stmt->as.assign.target->kind == TESS_EXPR_IDENT) {
                     const char *name = stmt->as.assign.target->as.ident;
@@ -2675,6 +2676,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                      * set at branch boundaries preserves C block scope. */
                     if (!is_declared_var(gen, name) &&
                         !(gen->current_class && is_field_of_current_class(gen, name))) {
+                        new_local = true;
                         const char *class_type = stmt->as.assign.declared_type == NULL
                             ? construction_class(gen, stmt->as.assign.value) : NULL;
                         if (class_type != NULL) {
@@ -2941,6 +2943,11 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     record_var_class(gen, stmt->as.assign.target->as.ident,
                                      unsigned_type != NULL
                                          ? unsigned_type : "u64");
+                }
+                if (gen->safe && new_local && !array_initializer) {
+                    append_str(gen, " = {0};\n");
+                    append_indent(gen);
+                    append_ident(gen, stmt->as.assign.target->as.ident);
                 }
                 append_str(gen, " = ");
                 if (array_initializer || (stmt->as.assign.declared_type != NULL &&
