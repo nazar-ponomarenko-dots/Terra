@@ -2013,8 +2013,13 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 append_str(gen, ", ");
                 if (expr->as.slice.end)
                     append_safe_index_value(gen, expr->as.slice.end);
-                else append_sequence_length(gen, sequence);
-                append_str(gen, ", (long long)(");
+                else {
+                    append_str(gen,
+                        "terra_checked_index_unsigned((unsigned long long)(");
+                    append_sequence_length(gen, sequence);
+                    append_str(gen, "))");
+                }
+                append_str(gen, ", ");
                 append_sequence_length(gen, sequence);
                 append_str(gen, ")), ");
             }
@@ -3898,8 +3903,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    return (terra_slice){ .data = (void*)(source + start), .len = (size_t)(end - start) };\n"
             "}\n");
         append_str(gen,
-            "TERRA_MAYBE_UNUSED static inline void terra_check_slice(long long start, long long end, long long n){\n"
-            "    if(start < 0 || end < start || end > n) terra_panic(\"slice bounds out of range\");\n"
+            "TERRA_MAYBE_UNUSED static inline void terra_check_slice(long long start, long long end, size_t n){\n"
+            "    if(start < 0 || end < start || (unsigned long long)end > (unsigned long long)n) terra_panic(\"slice bounds out of range\");\n"
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_neg(long long a){\n"
