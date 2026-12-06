@@ -581,19 +581,35 @@ static bool narrow_signed_bounds(const char *type, const char **min_value,
     if (strcmp(type, "i8") == 0) {
         *min_value = "INT8_MIN"; *max_value = "INT8_MAX"; return true;
     }
+    if (strcmp(type, "int8_t") == 0) {
+        *min_value = "INT8_MIN"; *max_value = "INT8_MAX"; return true;
+    }
     if (strcmp(type, "c_schar") == 0) {
+        *min_value = "SCHAR_MIN"; *max_value = "SCHAR_MAX"; return true;
+    }
+    if (strcmp(type, "signed char") == 0) {
         *min_value = "SCHAR_MIN"; *max_value = "SCHAR_MAX"; return true;
     }
     if (strcmp(type, "i16") == 0) {
         *min_value = "INT16_MIN"; *max_value = "INT16_MAX"; return true;
     }
+    if (strcmp(type, "int16_t") == 0) {
+        *min_value = "INT16_MIN"; *max_value = "INT16_MAX"; return true;
+    }
     if (strcmp(type, "c_short") == 0) {
+        *min_value = "SHRT_MIN"; *max_value = "SHRT_MAX"; return true;
+    }
+    if (strcmp(type, "short") == 0) {
         *min_value = "SHRT_MIN"; *max_value = "SHRT_MAX"; return true;
     }
     if (strcmp(type, "i32") == 0) {
         *min_value = "INT32_MIN"; *max_value = "INT32_MAX"; return true;
     }
-    if (strcmp(type, "int") == 0 || strcmp(type, "i64") == 0) {
+    if (strcmp(type, "int32_t") == 0) {
+        *min_value = "INT32_MIN"; *max_value = "INT32_MAX"; return true;
+    }
+    if (strcmp(type, "int") == 0 || strcmp(type, "i64") == 0 ||
+        strcmp(type, "int64_t") == 0) {
         *min_value = "INT64_MIN"; *max_value = "INT64_MAX"; return true;
     }
     if (strcmp(type, "c_int") == 0) {
@@ -602,7 +618,13 @@ static bool narrow_signed_bounds(const char *type, const char **min_value,
     if (strcmp(type, "c_long") == 0) {
         *min_value = "LONG_MIN"; *max_value = "LONG_MAX"; return true;
     }
+    if (strcmp(type, "long") == 0) {
+        *min_value = "LONG_MIN"; *max_value = "LONG_MAX"; return true;
+    }
     if (strcmp(type, "c_longlong") == 0) {
+        *min_value = "LLONG_MIN"; *max_value = "LLONG_MAX"; return true;
+    }
+    if (strcmp(type, "long long") == 0) {
         *min_value = "LLONG_MIN"; *max_value = "LLONG_MAX"; return true;
     }
     if (strcmp(type, "isize") == 0 || strcmp(type, "ptrdiff_t") == 0) {
@@ -611,7 +633,24 @@ static bool narrow_signed_bounds(const char *type, const char **min_value,
     if (strcmp(type, "c_char") == 0) {
         *min_value = "CHAR_MIN"; *max_value = "CHAR_MAX"; return true;
     }
+    if (strcmp(type, "char") == 0) {
+        *min_value = "CHAR_MIN"; *max_value = "CHAR_MAX"; return true;
+    }
     return false;
+}
+
+static unsigned signed_integer_rank(const char *type) {
+    if (type == NULL) return 0;
+    if (strncmp(type, "volatile ", 9) == 0) type += 9;
+    if (strcmp(type, "i8") == 0 || strcmp(type, "int8_t") == 0 ||
+        strcmp(type, "c_char") == 0 || strcmp(type, "c_schar") == 0)
+        return 8;
+    if (strcmp(type, "i16") == 0 || strcmp(type, "int16_t") == 0 ||
+        strcmp(type, "c_short") == 0) return 16;
+    if (strcmp(type, "i32") == 0 || strcmp(type, "int32_t") == 0 ||
+        strcmp(type, "c_int") == 0) return 32;
+    const char *min_value = NULL, *max_value = NULL;
+    return narrow_signed_bounds(type, &min_value, &max_value) ? 64 : 0;
 }
 
 static void c99_codegen_assignment_value(c99_codegen *gen,
@@ -659,6 +698,7 @@ static const char *float_c_type(const char *name) {
 
 static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
     if (!expr) return "int";
+    const char *signed_min = NULL, *signed_max = NULL;
     switch (expr->kind) {
         case TESS_EXPR_FLOAT: return "double";
         case TESS_EXPR_STRING: return "const char*";
@@ -670,6 +710,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             const char *cls = get_var_class(gen, expr->as.ident);
             if (is_unsigned_integer_type_name(cls))
                 return tess_type_to_c(cls);
+            if (narrow_signed_bounds(cls, &signed_min, &signed_max))
+                return cls;
             if (cls && is_class_name(gen, cls)) return cls;
             if (cls && strcmp(cls, "ptr") == 0) {
                 static char pointer_type[160];
@@ -715,6 +757,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     if (fn_returns_opaque_pointer(gen, name)) return "void*";
                     if (is_unsigned_integer_type_name(ret))
                         return tess_type_to_c(ret);
+                    if (narrow_signed_bounds(ret, &signed_min, &signed_max))
+                        return ret;
                     if (is_pointer_type_name(ret)) return "void*";
                     if (strcmp(ret, "str") == 0 || strcmp(ret, "string") == 0)
                         return "const char*";
@@ -745,6 +789,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     if (is_pointer_type_name(ret)) return "void*";
                     if (is_unsigned_integer_type_name(ret))
                         return tess_type_to_c(ret);
+                    if (narrow_signed_bounds(ret, &signed_min, &signed_max))
+                        return ret;
                     if (strcmp(ret, "str") == 0 || strcmp(ret, "string") == 0)
                         return "const char*";
                     if (is_float_type_name(ret)) return float_c_type(ret);
@@ -771,6 +817,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                 if (field != NULL && field->type != NULL) {
                     if (is_unsigned_integer_type_name(field->type))
                         return tess_type_to_c(field->type);
+                    if (narrow_signed_bounds(field->type, &signed_min, &signed_max))
+                        return field->type;
                     if (strcmp(field->type, "str") == 0 ||
                         strcmp(field->type, "string") == 0)
                         return "const char*";
@@ -820,6 +868,12 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             if (expr->as.binary.op == TESS_BIN_ADD && expr->as.binary.rhs != NULL &&
                 rhs_type != NULL && strcmp(rhs_type, "ptr") == 0)
                 return expr_type_name(gen, expr->as.binary.rhs);
+            const char *left_name = expr_type_name(gen, expr->as.binary.lhs);
+            const char *right_name = expr_type_name(gen, expr->as.binary.rhs);
+            unsigned left_rank = signed_integer_rank(left_name);
+            unsigned right_rank = signed_integer_rank(right_name);
+            if (left_rank != 0 || right_rank != 0)
+                return left_rank >= right_rank ? left_name : right_name;
             return "long long";
         }
         case TESS_EXPR_UNARY: {
@@ -2469,6 +2523,8 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
              * helpers that panic on overflow and division by zero. Pointer
              * arithmetic and float math stay on raw C operators. */
             bool checked_arith = false;
+            const char *signed_min = NULL, *signed_max = NULL;
+            bool bounded_signed = false;
             if (gen->safe &&
                 expr->as.binary.op >= TESS_BIN_ADD &&
                 expr->as.binary.op <= TESS_BIN_SHR &&
@@ -2476,9 +2532,13 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 const char *tn = expr_type_name(gen, expr);
                 const char *ln = expr_type_name(gen, expr->as.binary.lhs);
                 const char *rn = expr_type_name(gen, expr->as.binary.rhs);
+                bounded_signed = narrow_signed_bounds(
+                    tn, &signed_min, &signed_max);
                 checked_arith = tn != NULL &&
-                    (strcmp(tn, "long long") == 0 ||
-                     strcmp(tn, "unsigned long long") == 0) &&
+                    (bounded_signed || strcmp(tn, "long long") == 0 ||
+                     strcmp(tn, "int64_t") == 0 ||
+                     strcmp(tn, "unsigned long long") == 0 ||
+                     strcmp(tn, "uint64_t") == 0) &&
                     ln != NULL && rn != NULL &&
                     strchr(ln, '*') == NULL && strchr(rn, '*') == NULL;
             }
@@ -2496,6 +2556,8 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     "terra_checked_ushr"
                 };
                 bool unsigned_op = expr_is_unsigned_integer(gen, expr);
+                if (!unsigned_op && bounded_signed)
+                    append_str(gen, "terra_checked_narrow(");
                 append_str(gen, unsigned_op
                     ? unsigned_checked_ops[expr->as.binary.op - TESS_BIN_ADD]
                     : signed_checked_ops[expr->as.binary.op - TESS_BIN_ADD]);
@@ -2508,6 +2570,8 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     append_str(gen, expr_unsigned_max(gen, expr));
                 }
                 append_str(gen, ")");
+                if (!unsigned_op && bounded_signed)
+                    append_fprintf(gen, ", %s, %s)", signed_min, signed_max);
                 break;
             }
             c99_codegen_expr(gen, expr->as.binary.lhs);
@@ -2550,12 +2614,19 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             if (gen->safe && expr->as.unary.op == TESS_UN_NEG) {
                 const char *operand_type =
                     expr_type_name(gen, expr->as.unary.operand);
+                const char *min_value = NULL, *max_value = NULL;
+                if (narrow_signed_bounds(operand_type, &min_value, &max_value)) {
+                    append_str(gen, "terra_checked_narrow(terra_checked_neg((long long)(");
+                    c99_codegen_expr(gen, expr->as.unary.operand);
+                    append_fprintf(gen, ")), %s, %s)", min_value, max_value);
+                    break;
+                }
                 if (operand_type != NULL &&
                     (strcmp(operand_type, "long long") == 0 ||
-                     strcmp(operand_type, "int64_t") == 0)) {
-                    append_str(gen, "terra_checked_neg(");
+                     strcmp(operand_type, "unsigned long long") == 0)) {
+                    append_str(gen, "terra_checked_neg((long long)(");
                     c99_codegen_expr(gen, expr->as.unary.operand);
-                    append_str(gen, ")");
+                    append_str(gen, "))");
                     break;
                 }
             }
