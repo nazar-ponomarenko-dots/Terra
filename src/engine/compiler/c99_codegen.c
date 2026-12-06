@@ -3948,10 +3948,10 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    if(!s) s=\"\";\n"
             "    if(!sub) sub=\"\";\n"
             "    size_t ln=strlen(sub);\n"
-            "    if(ln == 0) return (long long)strlen(s) + 1;\n"
+            "    if(ln == 0){ size_t n=strlen(s); return n >= (size_t)LLONG_MAX ? LLONG_MAX : (long long)n + 1; }\n"
             "    long long c=0;\n"
             "    const char* p=s;\n"
-            "    while((p=strstr(p, sub)) != NULL){ c++; p += ln; }\n"
+            "    while((p=strstr(p, sub)) != NULL){ if(c == LLONG_MAX) return LLONG_MAX; c++; p += ln; }\n"
             "    return c;\n"
             "}\n");
     }
@@ -4071,6 +4071,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline char* terra_str_repeat(const char* s, long long times){\n"
             "    if(!s) s=\"\";\n"
             "    if(times < 0) times = 0;\n"
+            "    if((unsigned long long)times > (unsigned long long)SIZE_MAX) return NULL;\n"
             "    size_t n=strlen(s);\n"
             "    if(times != 0 && n > (SIZE_MAX - 1) / (size_t)times) return NULL;\n"
             "    size_t total=n * (size_t)times;\n"
@@ -4086,6 +4087,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline char* terra_str_substr(const char* s, long long start, long long end){\n"
             "    if(!s) s=\"\";\n"
             "    size_t n=strlen(s);\n"
+            "    if(n > (size_t)LLONG_MAX) return NULL;\n"
             "    if(start < 0) start = 0;\n"
             "    if(start > (long long)n) start = (long long)n;\n"
             "    if(end > (long long)n) end = (long long)n;\n"
