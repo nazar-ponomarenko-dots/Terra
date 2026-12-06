@@ -3353,7 +3353,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static terra_slice terra_str_split(const char* s, const char* sep){\n"
             "    if(!s) s=\"\"; if(!sep) sep=\"\";\n"
-            "    size_t ls=strlen(s), lp=strlen(sep);\n"
+            "    size_t lp=strlen(sep);\n"
             "    size_t count=1;\n"
             "    if(lp > 0){\n"
             "        size_t c=0; const char* p=s;\n"
