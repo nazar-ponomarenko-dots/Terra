@@ -902,7 +902,17 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
         case TESS_EXPR_TERNARY:
             if (expr_is_unsigned_integer(gen, expr))
                 return "unsigned long long";
-            return expr_type_name(gen, expr->as.ternary.then_expr);
+            {
+                const char *left = expr_type_name(
+                    gen, expr->as.ternary.then_expr);
+                const char *right = expr_type_name(
+                    gen, expr->as.ternary.else_expr);
+                unsigned left_rank = signed_integer_rank(left);
+                unsigned right_rank = signed_integer_rank(right);
+                if (left_rank != 0 || right_rank != 0)
+                    return left_rank >= right_rank ? left : right;
+                return left;
+            }
         case TESS_EXPR_ARRAY: return array_is_float(gen, expr) ? "double*" : "int64_t*";
         case TESS_EXPR_SLICE: return "terra_slice";
         case TESS_EXPR_INDEX: return tess_type_to_c(expr_element_type(gen, expr->as.index.object));
