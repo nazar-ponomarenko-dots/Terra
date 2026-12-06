@@ -966,13 +966,35 @@ static tess_method *class_find_method(tess_class *cls, const char *name) {
     return NULL;
 }
 
-/* Resolve the class of a `obj.member` receiver when `obj` is a simple name. */
+static tess_class *class_from_construction(tess_sema *s, tess_expr *value);
+
+/* Resolve the concrete class for variables, calls, and nested class fields. */
 static tess_class *receiver_class(tess_sema *s, tess_expr *obj) {
-    if (obj == NULL || obj->kind != TESS_EXPR_IDENT) return NULL;
-    sym_entry *sym = scope_lookup(s->scope, obj->as.ident);
-    if (sym == NULL) return NULL;
-    if (sym->kind == SYM_CLASS) return sym->as.cls;
-    if (sym->kind == SYM_VAR && sym->type == TYPE_CLASS) return sym->as.cls;
+    if (obj == NULL) return NULL;
+    if (obj->kind == TESS_EXPR_IDENT) {
+        sym_entry *sym = scope_lookup(s->scope, obj->as.ident);
+        if (sym == NULL) return NULL;
+        if (sym->kind == SYM_CLASS) return sym->as.cls;
+        if (sym->kind == SYM_VAR && sym->type == TYPE_CLASS) return sym->as.cls;
+    }
+    if (obj->kind == TESS_EXPR_CALL)
+        return class_from_construction(s, obj);
+    if (obj->kind == TESS_EXPR_MEMBER) {
+        tess_class *owner = receiver_class(s, obj->as.member.object);
+        if (owner == NULL) return NULL;
+        tess_field *field = class_find_field(owner, obj->as.member.name);
+        if (field != NULL) {
+            tess_class *field_cls = NULL;
+            if (type_from_name(s, field->type, &field_cls) == TYPE_CLASS)
+                return field_cls;
+        }
+        tess_method *method = class_find_method(owner, obj->as.member.name);
+        if (method != NULL && method->ret_type != NULL) {
+            tess_class *return_cls = NULL;
+            if (type_from_name(s, method->ret_type, &return_cls) == TYPE_CLASS)
+                return return_cls;
+        }
+    }
     return NULL;
 }
 
