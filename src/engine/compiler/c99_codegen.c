@@ -328,6 +328,7 @@ static void c99_codegen_typed_array_initializer(c99_codegen *gen,
                                                 tess_expr *expr,
                                                 const char *array_type);
 static const char *tess_type_to_c(const char *tess_type);
+static const char *expr_type_name(c99_codegen *gen, tess_expr *expr);
 static const char *expr_element_type(c99_codegen *gen, tess_expr *expr);
 static const char *expr_record_type(c99_codegen *gen, tess_expr *expr);
 static bool expr_is_float_like(c99_codegen *gen, tess_expr *e);
@@ -2835,6 +2836,21 @@ static void c99_codegen_typed_array_initializer(c99_codegen *gen,
     append_str(gen, "}");
 }
 
+static bool array_is_integer_convertible(c99_codegen *gen, tess_expr *expr) {
+    if (expr == NULL || expr->kind != TESS_EXPR_ARRAY) return false;
+    for (size_t i = 0; i < expr->as.array.count; i++) {
+        tess_expr *item = expr->as.array.items[i];
+        if (item == NULL || expr_is_float_like(gen, item) ||
+            expr_is_string_like(gen, item)) return false;
+        const char *type = expr_type_name(gen, item);
+        if (type != NULL && strcmp(type, "bool") == 0) continue;
+        if (expr_is_unsigned_integer(gen, item) ||
+            signed_integer_rank(type) != 0) continue;
+        return false;
+    }
+    return true;
+}
+
 /**
  * @brief Generate C99 code for a statement
  */
@@ -3176,10 +3192,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         c99_codegen_typed_array_initializer(
                             gen, stmt->as.assign.value,
                             stmt->as.assign.declared_type);
-                    else if (gen->safe &&
-                             stmt->as.assign.value->kind == TESS_EXPR_ARRAY &&
-                             !array_is_float(gen, stmt->as.assign.value) &&
-                             !array_is_string(gen, stmt->as.assign.value)) {
+                    else if (gen->safe && array_is_integer_convertible(
+                                 gen, stmt->as.assign.value)) {
                         char inferred_array_type[64];
                         snprintf(inferred_array_type, sizeof inferred_array_type,
                                  "i64[%zu]",
