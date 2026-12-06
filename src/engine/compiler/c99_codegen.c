@@ -1701,7 +1701,8 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 is_class_name(gen, obj_expr->as.ident)) {
                 const char *cls = obj_expr->as.ident;
                 if (strcmp(member, "new") == 0) {
-                    append_fprintf(gen, "(%s*)calloc(1, sizeof(%s))", cls, cls);
+                    append_fprintf(gen, "(%s*)%s(1, sizeof(%s))", cls,
+                                   gen->safe ? "terra_safe_calloc" : "calloc", cls);
                 } else {
                     append_ident(gen, cls);
                     append_str(gen, "_");
@@ -1751,7 +1752,8 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 if (obj_expr && obj_expr->kind == TESS_EXPR_IDENT && is_class_name(gen, obj_expr->as.ident)) {
                     const char *cls = obj_expr->as.ident;
                     if (strcmp(method, "new") == 0) {
-                        append_fprintf(gen, "(%s*)calloc(1, sizeof(%s))", cls, cls);
+                        append_fprintf(gen, "(%s*)%s(1, sizeof(%s))", cls,
+                                       gen->safe ? "terra_safe_calloc" : "calloc", cls);
                         break;
                     }
                     if (strcmp(method, "init") == 0) {
@@ -2884,8 +2886,9 @@ static void c99_codegen_generate_class_init_helpers(c99_codegen *gen,
         append_str(gen, ") {\n");
         for (size_t j = 0; j < init->param_count; j++)
             append_fprintf(gen, "    (void)%s;\n", init->params[j].name);
-        append_fprintf(gen, "    %s* instance = (%s*)calloc(1, sizeof(%s));\n",
-                       cls->name, cls->name, cls->name);
+        append_fprintf(gen, "    %s* instance = (%s*)%s(1, sizeof(%s));\n",
+                       cls->name, cls->name,
+                       gen->safe ? "terra_safe_calloc" : "calloc", cls->name);
         append_str(gen, "    if (instance == NULL) return NULL;\n");
         append_ident(gen, cls->name);
         append_str(gen, "_init(instance");
@@ -3220,6 +3223,12 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED TERRA_NORETURN static void terra_panic(const char* msg){ fprintf(stderr, \"runtime error: %s\\n\", msg); abort(); }\n");
     }
     if (gen->safe) {
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline void* terra_safe_calloc(size_t count, size_t size){\n"
+            "    void* p = calloc(count, size);\n"
+            "    if(p == NULL) terra_panic(\"out of memory\");\n"
+            "    return p;\n"
+            "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_check_index(long long i, long long n){\n"
             "    if(i < 0 || i >= n) terra_panic(\"index out of range\");\n"
