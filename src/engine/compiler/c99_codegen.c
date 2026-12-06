@@ -430,6 +430,9 @@ static const char *expr_unsigned_max(c99_codegen *gen, tess_expr *expr) {
     } else if (expr->kind == TESS_EXPR_UNARY) {
         return expr_unsigned_max(gen, expr->as.unary.operand);
     } else if (expr->kind == TESS_EXPR_BINARY) {
+        if (expr->as.binary.op == TESS_BIN_SHL ||
+            expr->as.binary.op == TESS_BIN_SHR)
+            return expr_unsigned_max(gen, expr->as.binary.lhs);
         const char *left = expr_unsigned_max(gen, expr->as.binary.lhs);
         const char *right = expr_unsigned_max(gen, expr->as.binary.rhs);
         bool left_unsigned = expr_is_unsigned_integer(gen, expr->as.binary.lhs);
