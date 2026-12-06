@@ -188,7 +188,8 @@ planned here because it changes codegen, IR and language semantics.
   the ANF/TAC lowering item above.
 - [ ] Check every `double -> int` conversion for NaN and out-of-range values
   per ISO C99 §6.3.1.4 instead of a raw cast. `--safe` now traps for invalid
-  `int(float)` conversions and integer destinations; audit remaining lowering.
+  `int(float)` conversions and integer destinations, including float-valued
+  ternaries; audit remaining lowering.
 - [ ] Represent every array/buffer/string crossing generated code as a
   bounds-carrying descriptor (`{ptr, len, cap}`), never a bare `T*`; add
   `restrict` where the language proves there is no mutable aliasing.

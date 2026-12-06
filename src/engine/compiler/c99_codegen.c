@@ -1367,6 +1367,9 @@ static bool expr_is_float_like(c99_codegen *gen, tess_expr *e) {
                 return is_float_type_name(expr_element_type(gen, e->as.unary.operand));
             return e->as.unary.op != TESS_UN_ADDRESS &&
                    expr_is_float_like(gen, e->as.unary.operand);
+        case TESS_EXPR_TERNARY:
+            return expr_is_float_like(gen, e->as.ternary.then_expr) ||
+                   expr_is_float_like(gen, e->as.ternary.else_expr);
         case TESS_EXPR_BINARY: {
             /* Arithmetic expressions with at least one float operand */
             bool lhs_float = expr_is_float_like(gen, e->as.binary.lhs);
