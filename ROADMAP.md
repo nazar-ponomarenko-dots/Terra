@@ -195,6 +195,9 @@ planned here because it changes codegen, IR and language semantics.
   computed layout, to catch ABI drift on other targets.
 - [x] Never emit a recoverable panic: `terra_panic` is `noreturn` and
   terminates via `abort()`; no `setjmp`/`longjmp`-based recovery.
+- [x] In `--safe`, lower slice indexing through a checked helper that evaluates
+  the slice expression once, including function-returned slices and `split()`
+  results.
 - [ ] Emit `default: zl_panic("unreachable enum state")` in every generated
   `switch` over enums/unions.
 - [ ] Add a forced, non-overridable compiler-flag profile for `--compile`:

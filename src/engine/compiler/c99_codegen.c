@@ -422,6 +422,10 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                 if (strcmp(name, "float") == 0) return "double";
                 const char *ret = fn_ret_type_name(gen, name);
                 if (ret != NULL) {
+                    if (strcmp(ret, "slice") == 0 ||
+                        strcmp(ret, "terra_slice") == 0 ||
+                        strncmp(ret, "slice[", 6) == 0)
+                        return "terra_slice";
                     if (fn_returns_opaque_pointer(gen, name)) return "void*";
                     if (is_pointer_type_name(ret)) return "void*";
                     if (strcmp(ret, "str") == 0 || strcmp(ret, "string") == 0)
@@ -446,6 +450,10 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     gen, expr->as.call.callee->as.member.object,
                     expr->as.call.callee->as.member.name);
                 if (ret != NULL) {
+                    if (strcmp(ret, "slice") == 0 ||
+                        strcmp(ret, "terra_slice") == 0 ||
+                        strncmp(ret, "slice[", 6) == 0)
+                        return "terra_slice";
                     if (is_pointer_type_name(ret)) return "void*";
                     if (strcmp(ret, "str") == 0 || strcmp(ret, "string") == 0)
                         return "const char*";
@@ -1260,6 +1268,23 @@ static const char *slice_object_element_type(c99_codegen *gen,
         }
         return NULL;
     }
+    if (object->kind == TESS_EXPR_CALL && object->as.call.callee != NULL) {
+        const char *ret = NULL;
+        if (object->as.call.callee->kind == TESS_EXPR_IDENT) {
+            ret = fn_ret_type_name(gen, object->as.call.callee->as.ident);
+        } else if (object->as.call.callee->kind == TESS_EXPR_MEMBER) {
+            tess_expr *callee = object->as.call.callee;
+            const c99_str_method *sm = c99_str_method_lookup(callee->as.member.name);
+            if (sm != NULL && sm->flag == RT_STR_SPLIT) return "str";
+            ret = method_ret_type_name(gen, callee->as.member.object,
+                                       callee->as.member.name);
+        }
+        if (ret != NULL && strncmp(ret, "slice[", 6) == 0)
+            return slice_element_decl_type(ret);
+        if (ret != NULL && (strcmp(ret, "slice") == 0 ||
+                            strcmp(ret, "terra_slice") == 0))
+            return "i64";
+    }
     const char *field_type = member_field_type(gen, object);
     if (field_type != NULL && strncmp(field_type, "slice[", 6) == 0)
         return slice_element_decl_type(field_type);
@@ -1440,6 +1465,18 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
              * comma expression so the result stays an lvalue (`&a[i]`,
              * assignments) even in --safe mode. */
             if (slice_element != NULL) {
+                if (gen->safe) {
+                    append_str(gen, "(*(");
+                    append_str(gen, tess_type_to_c(slice_element));
+                    append_str(gen, "*)terra_safe_slice_index((terra_slice)(");
+                    c99_codegen_expr(gen, object);
+                    append_str(gen, "), (long long)(");
+                    c99_codegen_expr(gen, expr->as.index.index);
+                    append_str(gen, "), sizeof(");
+                    append_str(gen, tess_type_to_c(slice_element));
+                    append_str(gen, ")))");
+                    break;
+                }
                 append_str(gen, "((");
                 append_str(gen, tess_type_to_c(slice_element));
                 append_str(gen, "*)(("); c99_codegen_expr(gen, object);
@@ -1457,6 +1494,15 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 break;
             }
             int bound_kind = gen->safe ? safe_index_bound_kind(gen, object) : 0;
+            if (bound_kind == 3) {
+                gen->runtime_used |= RT_STR_AT;
+                append_str(gen, "terra_str_at(");
+                c99_codegen_expr(gen, object);
+                append_str(gen, ", (long long)(");
+                c99_codegen_expr(gen, expr->as.index.index);
+                append_str(gen, "))");
+                break;
+            }
             append_str(gen, "("); c99_codegen_expr(gen, object);
             append_str(gen, ")[");
             if (bound_kind != 0) {
@@ -2358,6 +2404,12 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                             record_var_class(gen, stmt->as.assign.target->as.ident, ret);
                         } else if (is_record_name(gen, ret)) {
                             record_var_class(gen, stmt->as.assign.target->as.ident, ret);
+                        } else if (strcmp(ret, "slice") == 0 ||
+                                   strcmp(ret, "terra_slice") == 0 ||
+                                   strncmp(ret, "slice[", 6) == 0) {
+                            record_var_element(gen,
+                                stmt->as.assign.target->as.ident,
+                                "terra_slice", slice_element_decl_type(ret));
                         }
                     }
                     if (stmt->as.assign.value->as.call.callee->kind ==
@@ -3120,6 +3172,13 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline long long terra_check_index(long long i, long long n){\n"
             "    if(i < 0 || i >= n) terra_panic(\"index out of range\");\n"
             "    return i;\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline void* terra_safe_slice_index(terra_slice s, long long i, size_t element_size){\n"
+            "    if(i < 0 || (uint64_t)i >= s.len || s.data == NULL || element_size == 0) terra_panic(\"slice index out of range\");\n"
+            "    size_t index = (size_t)i;\n"
+            "    if(index > SIZE_MAX / element_size) terra_panic(\"slice offset overflow\");\n"
+            "    return (unsigned char*)s.data + index * element_size;\n"
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void terra_check_slice(long long start, long long end, long long n){\n"

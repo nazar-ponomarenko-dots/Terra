@@ -6,6 +6,7 @@
 [x] - Build: decide the fate of `CORE_NO_STDIO` (defined for EMBEDDED but consumed by no core source).
 [x] - Codegen: zero-initialize every generated local (`= {0}`) so no path can read an uninitialized variable (C99 UB). (Verified: declarations always carry an initializer and class instances use `calloc`; the unused `= {0}` hook was removed.)
 [x] - Runtime: make --safe signed multiplication check range before multiplying (the previous post-multiply overflow check itself invoked C signed-overflow UB); implement negative signed right shift without relying on implementation-defined C behavior.
+[x] - Codegen: make --safe slice indexing evaluate the slice expression once and check function-returned slices and `split()` results against that same descriptor.
 [] - Codegen: add ABI layout assertions for generated C records and document the target/compiler layout assumptions. Defer explicit padding fields until bytewise record comparison or serialization is supported.
 [] - Runtime: add `zl_secure_zero` (volatile loop + asm memory barrier) so Dead Store Elimination cannot remove secret wiping.
 [x] - Build/CLI: force a non-overridable hardening flag profile for `--compile` (`-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=3`).
