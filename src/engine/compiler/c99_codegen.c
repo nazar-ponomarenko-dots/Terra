@@ -2573,7 +2573,24 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 append_str(gen, "(");
                 c99_codegen_expr(gen, expr->as.binary.lhs);
                 append_str(gen, ", ");
-                c99_codegen_expr(gen, expr->as.binary.rhs);
+                bool shift_op = expr->as.binary.op == TESS_BIN_SHL ||
+                                expr->as.binary.op == TESS_BIN_SHR;
+                if (shift_op) {
+                    const char *lhs_type = expr_unsigned_type_name(
+                        gen, expr->as.binary.lhs);
+                    if (lhs_type == NULL)
+                        lhs_type = expr_type_name(gen, expr->as.binary.lhs);
+                    bool unsigned_shift_count = expr_is_unsigned_integer(
+                        gen, expr->as.binary.rhs);
+                    append_str(gen, unsigned_shift_count
+                        ? "terra_checked_ushift_count((unsigned long long)("
+                        : "terra_checked_shift_count((long long)(");
+                    c99_codegen_expr(gen, expr->as.binary.rhs);
+                    append_fprintf(gen, "), (unsigned)(sizeof(%s) * CHAR_BIT))",
+                                   tess_type_to_c(lhs_type));
+                } else {
+                    c99_codegen_expr(gen, expr->as.binary.rhs);
+                }
                 if (unsigned_op) {
                     append_str(gen, ", ");
                     append_str(gen, expr_unsigned_max(gen, expr));
@@ -3869,6 +3886,16 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_neg(long long a){\n"
             "    if(a == LLONG_MIN) terra_panic(\"integer overflow\");\n"
             "    return -a;\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_shift_count(long long value, unsigned width){\n"
+            "    if(value < 0 || (unsigned long long)value >= width) terra_panic(\"shift count out of range\");\n"
+            "    return value;\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline long long terra_checked_ushift_count(unsigned long long value, unsigned width){\n"
+            "    if(value >= width) terra_panic(\"shift count out of range\");\n"
+            "    return (long long)value;\n"
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_add(long long a, long long b){\n"
