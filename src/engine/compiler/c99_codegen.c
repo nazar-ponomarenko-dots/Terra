@@ -2404,6 +2404,16 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             break;
         }
         case TESS_EXPR_UNARY: {
+            if (gen->safe && expr->as.unary.op == TESS_UN_NEG &&
+                expr_is_unsigned_integer(gen, expr->as.unary.operand)) {
+                append_str(gen, "terra_checked_uneg((unsigned long long)(");
+                c99_codegen_expr(gen, expr->as.unary.operand);
+                append_str(gen, "), ");
+                append_str(gen, expr_unsigned_max(
+                    gen, expr->as.unary.operand));
+                append_str(gen, ")");
+                break;
+            }
             if (gen->safe && expr->as.unary.op == TESS_UN_NEG) {
                 const char *operand_type =
                     expr_type_name(gen, expr->as.unary.operand);
@@ -3639,6 +3649,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    return -1 - (long long)((~(uint64_t)a) >> (unsigned)b);\n"
             "}\n");
         append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_uneg(unsigned long long value, unsigned long long max){ if(value > max || value != 0) terra_panic(\"integer underflow\"); return 0; }\n"
             "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_uadd(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > max || b > max-a) terra_panic(\"integer overflow\"); return a+b; }\n"
             "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_usub(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > a) terra_panic(\"integer underflow\"); return a-b; }\n"
             "TERRA_MAYBE_UNUSED static inline unsigned long long terra_checked_umul(unsigned long long a, unsigned long long b, unsigned long long max){ if(a > max || b > max || (b && a > max/b)) terra_panic(\"integer overflow\"); return a*b; }\n"
