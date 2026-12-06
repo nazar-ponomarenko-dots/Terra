@@ -457,8 +457,11 @@ static bool expr_is_unsigned_integer(c99_codegen *gen, tess_expr *expr) {
     if (expr->kind == TESS_EXPR_UNARY)
         return expr_is_unsigned_integer(gen, expr->as.unary.operand);
     if (expr->kind == TESS_EXPR_BINARY) {
-        if (expr->as.binary.op < TESS_BIN_ADD ||
-            expr->as.binary.op > TESS_BIN_SHR) return false;
+        bool bitwise = expr->as.binary.op == TESS_BIN_BIT_OR ||
+                       expr->as.binary.op == TESS_BIN_BIT_XOR ||
+                       expr->as.binary.op == TESS_BIN_BIT_AND;
+        if (!bitwise && (expr->as.binary.op < TESS_BIN_ADD ||
+                         expr->as.binary.op > TESS_BIN_SHR)) return false;
         if (expr->as.binary.op == TESS_BIN_SHL ||
             expr->as.binary.op == TESS_BIN_SHR)
             return expr_is_unsigned_integer(gen, expr->as.binary.lhs);
@@ -508,8 +511,11 @@ static const char *expr_unsigned_type_name(c99_codegen *gen,
     if (expr->kind == TESS_EXPR_TERNARY)
         return expr_unsigned_type_name(gen, expr->as.ternary.then_expr);
     if (expr->kind == TESS_EXPR_BINARY) {
-        if (expr->as.binary.op < TESS_BIN_ADD ||
-            expr->as.binary.op > TESS_BIN_SHR) return NULL;
+        bool bitwise = expr->as.binary.op == TESS_BIN_BIT_OR ||
+                       expr->as.binary.op == TESS_BIN_BIT_XOR ||
+                       expr->as.binary.op == TESS_BIN_BIT_AND;
+        if (!bitwise && (expr->as.binary.op < TESS_BIN_ADD ||
+                         expr->as.binary.op > TESS_BIN_SHR)) return NULL;
         if (expr->as.binary.op == TESS_BIN_SHL ||
             expr->as.binary.op == TESS_BIN_SHR)
             return expr_unsigned_type_name(gen, expr->as.binary.lhs);
@@ -730,8 +736,11 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
         case TESS_EXPR_BINARY: {
             if (expr_is_string_like(gen, expr)) return "const char*";
             if (expr_is_float_like(gen, expr)) return "double";
-            if (expr->as.binary.op >= TESS_BIN_ADD &&
-                expr->as.binary.op <= TESS_BIN_SHR &&
+            if (((expr->as.binary.op >= TESS_BIN_ADD &&
+                  expr->as.binary.op <= TESS_BIN_SHR) ||
+                 expr->as.binary.op == TESS_BIN_BIT_OR ||
+                 expr->as.binary.op == TESS_BIN_BIT_XOR ||
+                 expr->as.binary.op == TESS_BIN_BIT_AND) &&
                 expr_is_unsigned_integer(gen, expr))
                 return "unsigned long long";
             const char *lhs_type = expr->as.binary.lhs != NULL &&
