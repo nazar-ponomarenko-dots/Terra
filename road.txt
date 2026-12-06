@@ -17,7 +17,7 @@
 [x] - Sema: track slices of local backing arrays and reject returning them in `--safe` mode to prevent use-after-return.
 [x] - Sema: treat slices from FFI/raw pointers/unsafe functions as untrusted in `--safe`; require unsafe for using or forwarding them.
 [] - Codegen: add ABI layout assertions for generated C records and document the target/compiler layout assumptions. Defer explicit padding fields until bytewise record comparison or serialization is supported.
-[] - Runtime: add `zl_secure_zero` (volatile loop + asm memory barrier) so Dead Store Elimination cannot remove secret wiping.
+[x] - Runtime: add `secure_zero(slice[u8])` using volatile stores and a compiler memory barrier so dead-store elimination cannot remove secret wiping.
 [x] - Build/CLI: force a non-overridable hardening flag profile for `--compile` (`-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=3`).
 [] - Codegen: define deterministic mangling for Terra-owned C identifiers while preserving exact C ABI names for externs, imports, and the generated entry-point wrapper.
 [] - Codegen: lower safe checked operations so operands with side effects are evaluated exactly once via temporaries; prioritize operations supported by the grammar.

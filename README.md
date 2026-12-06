@@ -53,6 +53,8 @@ or method containing an unsafe block also requires its callers to call it from
 an `unsafe` block.
 Slices derived from raw pointers, FFI calls, or unsafe functions also remain
 inside the unsafe boundary when they are indexed, sliced, or passed onward.
+Use `secure_zero(bytes)` for a `slice[u8]` when secret bytes must be erased;
+the generated runtime uses volatile stores and a compiler memory barrier.
 
 ```tesseract
 fn max(a: int, b: int) -> int {

@@ -188,8 +188,8 @@ planned here because it changes codegen, IR and language semantics.
 - [ ] Zero-initialize every generated local (`= {0}`) and turn hidden struct
   padding into explicit zero-filled `uint8_t _padN[...]` fields so padding
   bytes never leak through `memcmp` or I/O.
-- [ ] Add `zl_secure_zero` backed by a `volatile` loop and an asm memory
-  barrier so Dead Store Elimination cannot remove secret wiping.
+- [x] Add `secure_zero(slice[u8])` backed by volatile stores and a compiler
+  memory barrier so dead-store elimination cannot remove secret wiping.
 - [ ] Emit C99 static assertions (negative-array-size trick) for
   `sizeof(void*)` and every generated struct/record against the compiler's
   computed layout, to catch ABI drift on other targets.

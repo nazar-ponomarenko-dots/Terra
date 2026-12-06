@@ -44,6 +44,7 @@
 #define RT_STR_JOIN   (1ull << 30)
 #define RT_INT_TRY_STR  (1ull << 31)
 #define RT_FLOAT_TRY_STR (1ull << 32)
+#define RT_SECURE_ZERO (1ull << 33)
 
 /* Builtin string methods, dispatched as `receiver.method(args)` calls on
  * string receivers. `helper` is the emitted C function; `ret_str` marks
@@ -2355,6 +2356,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                        strcmp(call_name, "assert") == 0) {
                 gen->runtime_used |= RT_ASSERT;
                 append_str(gen, "terra_assert");
+            } else if (call_name != NULL && arg0 != NULL &&
+                       strcmp(call_name, "secure_zero") == 0) {
+                gen->runtime_used |= RT_SECURE_ZERO;
+                append_str(gen, "terra_secure_zero");
             } else if (call_name != NULL && expr->as.call.arg_count == 0 &&
                        strcmp(call_name, "input") == 0) {
                 gen->runtime_used |= RT_INPUT;
@@ -3663,6 +3668,17 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
          * noreturn so the C compiler does not assume it returns. */
         append_str(gen,
             "TERRA_MAYBE_UNUSED TERRA_NORETURN static void terra_panic(const char* msg){ fprintf(stderr, \"runtime error: %s\\n\", msg); abort(); }\n");
+    }
+    if (gen->runtime_used & RT_SECURE_ZERO) {
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline void terra_secure_zero(terra_slice s){\n"
+            "    volatile unsigned char *p=(volatile unsigned char*)s.data;\n"
+            "    if(p == NULL) return;\n"
+            "    for(size_t i=0;i<s.len;i++) p[i]=0;\n"
+            "#if defined(__GNUC__) || defined(__clang__)\n"
+            "    __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");\n"
+            "#endif\n"
+            "}\n");
     }
     if (gen->safe) {
         append_str(gen,

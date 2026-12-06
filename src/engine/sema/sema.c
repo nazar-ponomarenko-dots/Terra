@@ -1711,6 +1711,20 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                                        "`join` expects a string separator as its second argument");
                                 return false;
                             }
+                        } else if (strcmp(builtin_name, "secure_zero") == 0) {
+                            const char *array_type = array_type_of_expr(s, arg);
+                            if (arg_type != TYPE_SLICE || array_type == NULL ||
+                                strcmp(array_type, "slice[u8]") != 0) {
+                                report(s, arg->start, arg->end,
+                                       "`secure_zero` expects a slice of u8 bytes");
+                                return false;
+                            }
+                            if (s->safe_mode && expr_is_untrusted_slice(s, arg) &&
+                                s->unsafe_depth == 0) {
+                                report(s, arg->start, arg->end,
+                                       "secure_zero on an untrusted slice requires an unsafe block");
+                                return false;
+                            }
                         } else if (strcmp(builtin_name, "int_from_str") == 0 ||
                                    strcmp(builtin_name, "float_from_str") == 0) {
                             if (!i && arg_type != TYPE_STR) {
@@ -3129,6 +3143,7 @@ bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
         scope_define(s.scope, "input",  SYM_BUILTIN, TYPE_STR, NULL, 0, false) &&
         scope_define(s.scope, "putln",  SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
         scope_define(s.scope, "join",   SYM_BUILTIN, TYPE_STR, NULL, 2, false) &&
+        scope_define(s.scope, "secure_zero", SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
         scope_define(s.scope, "int_from_str",   SYM_BUILTIN, TYPE_BOOL, NULL, 2, false) &&
         scope_define(s.scope, "float_from_str", SYM_BUILTIN, TYPE_BOOL, NULL, 2, false);
 
