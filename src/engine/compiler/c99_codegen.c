@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <inttypes.h>
+#include <limits.h>
 #include "../../constants.h"
 
 /* Runtime helpers referenced by the generated program. Bits are set at
@@ -645,11 +646,18 @@ static unsigned signed_integer_rank(const char *type) {
     if (strcmp(type, "i8") == 0 || strcmp(type, "int8_t") == 0 ||
         strcmp(type, "c_char") == 0 || strcmp(type, "c_schar") == 0)
         return 8;
-    if (strcmp(type, "i16") == 0 || strcmp(type, "int16_t") == 0 ||
-        strcmp(type, "c_short") == 0) return 16;
-    if (strcmp(type, "i32") == 0 || strcmp(type, "int32_t") == 0 ||
-        strcmp(type, "c_int") == 0 || strcmp(type, "c_long") == 0)
+    if (strcmp(type, "i16") == 0 || strcmp(type, "int16_t") == 0)
+        return 16;
+    if (strcmp(type, "c_short") == 0 || strcmp(type, "short") == 0)
+        return (unsigned)(sizeof(short) * CHAR_BIT);
+    if (strcmp(type, "i32") == 0 || strcmp(type, "int32_t") == 0)
         return 32;
+    if (strcmp(type, "c_int") == 0 || strcmp(type, "int") == 0)
+        return (unsigned)(sizeof(int) * CHAR_BIT);
+    if (strcmp(type, "c_long") == 0 || strcmp(type, "long") == 0)
+        return (unsigned)(sizeof(long) * CHAR_BIT);
+    if (strcmp(type, "c_longlong") == 0 || strcmp(type, "long long") == 0)
+        return (unsigned)(sizeof(long long) * CHAR_BIT);
     const char *min_value = NULL, *max_value = NULL;
     return narrow_signed_bounds(type, &min_value, &max_value) ? 64 : 0;
 }
