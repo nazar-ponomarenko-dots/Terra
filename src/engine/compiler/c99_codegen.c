@@ -3176,6 +3176,17 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         c99_codegen_typed_array_initializer(
                             gen, stmt->as.assign.value,
                             stmt->as.assign.declared_type);
+                    else if (gen->safe &&
+                             stmt->as.assign.value->kind == TESS_EXPR_ARRAY &&
+                             !array_is_float(gen, stmt->as.assign.value) &&
+                             !array_is_string(gen, stmt->as.assign.value)) {
+                        char inferred_array_type[64];
+                        snprintf(inferred_array_type, sizeof inferred_array_type,
+                                 "i64[%zu]",
+                                 stmt->as.assign.value->as.array.count);
+                        c99_codegen_typed_array_initializer(
+                            gen, stmt->as.assign.value, inferred_array_type);
+                    }
                     else
                         c99_codegen_array_initializer(gen,
                                                       stmt->as.assign.value);
