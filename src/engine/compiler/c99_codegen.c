@@ -3229,10 +3229,9 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "}\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline terra_slice terra_safe_slice_range(terra_slice source, long long start, long long end, bool has_end, size_t element_size){\n"
-            "    if(source.len > (size_t)LLONG_MAX || start < 0 || element_size == 0) terra_panic(\"slice bounds out of range\");\n"
+            "    if(source.len > (size_t)LLONG_MAX || start < 0 || element_size == 0 || (source.len != 0 && source.data == NULL)) terra_panic(\"slice bounds out of range\");\n"
             "    if(!has_end) end = (long long)source.len;\n"
             "    if(end < start || (uint64_t)end > source.len) terra_panic(\"slice bounds out of range\");\n"
-            "    if(start > 0 && source.data == NULL) terra_panic(\"slice data is null\");\n"
             "    size_t offset = (size_t)start;\n"
             "    if(offset > SIZE_MAX / element_size) terra_panic(\"slice offset overflow\");\n"
             "    void* data = source.data;\n"
