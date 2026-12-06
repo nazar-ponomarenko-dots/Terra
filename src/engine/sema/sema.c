@@ -1260,6 +1260,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                 if (cls != NULL) {
                     tess_field *field = class_find_field(cls, member);
                     tess_method *method = class_find_method(cls, member);
+                    if (method != NULL && s->safe_mode &&
+                        method->requires_unsafe && s->unsafe_depth == 0) {
+                        report(s, e->start, e->end,
+                               "method contains unchecked operations; access it inside `unsafe { ... }` in `--safe`");
+                        return false;
+                    }
                     bool pseudo = strcmp(member, "new") == 0 ||
                                   strcmp(member, "init") == 0;
                     sym_entry *objsym = scope_lookup(s->scope, obj->as.ident);

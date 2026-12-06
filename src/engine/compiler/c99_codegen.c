@@ -336,6 +336,20 @@ static int safe_index_bound_kind(c99_codegen *gen, tess_expr *object);
 static void append_safe_index_bound(c99_codegen *gen, tess_expr *object,
                                     int kind);
 
+static void append_class_receiver(c99_codegen *gen, const char *cls,
+                                  tess_expr *object) {
+    if (gen->safe) {
+        append_fprintf(gen, "(%s*)terra_safe_nonnull((void*)(", cls);
+        if (object != NULL) c99_codegen_expr(gen, object);
+        else append_str(gen, "self");
+        append_str(gen, "))");
+    } else if (object != NULL) {
+        c99_codegen_expr(gen, object);
+    } else {
+        append_str(gen, "self");
+    }
+}
+
 static bool array_is_float(c99_codegen *gen, tess_expr *expr) {
     if (expr == NULL || expr->kind != TESS_EXPR_ARRAY) return false;
     for (size_t i = 0; i < expr->as.array.count; i++)
@@ -1980,9 +1994,9 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 append_str(gen, "(");
                 if (obj_expr != NULL) {
                     if (static_call) append_str(gen, "NULL");
-                    else c99_codegen_expr(gen, obj_expr);
+                    else append_class_receiver(gen, cls, obj_expr);
                 } else {
-                    append_str(gen, "self");
+                    append_class_receiver(gen, cls, NULL);
                 }
                 append_str(gen, ")");
                 break;
@@ -1990,11 +2004,18 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
 
             if (obj_expr) {
                 append_str(gen, "(");
-                c99_codegen_expr(gen, obj_expr);
+                if (cls != NULL)
+                    append_class_receiver(gen, cls, obj_expr);
+                else
+                    c99_codegen_expr(gen, obj_expr);
                 append_str(gen, ")->");
                 append_ident(gen, member);
             } else {
-                append_str(gen, "self->");
+                if (gen->current_class != NULL)
+                    append_class_receiver(gen, gen->current_class, NULL);
+                else
+                    append_str(gen, "self");
+                append_str(gen, "->");
                 append_ident(gen, member);
             }
             break;
@@ -2146,7 +2167,7 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                         /* No instance was created; pass a NULL receiver. */
                         append_str(gen, "NULL");
                     } else if (obj_expr) {
-                        c99_codegen_expr(gen, obj_expr);
+                        append_class_receiver(gen, cls, obj_expr);
                     }
                     for (size_t i = 0; i < expr->as.call.arg_count; i++) {
                         append_str(gen, ", ");
@@ -3563,6 +3584,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED TERRA_NORETURN static void terra_panic(const char* msg){ fprintf(stderr, \"runtime error: %s\\n\", msg); abort(); }\n");
     }
     if (gen->safe) {
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline void* terra_safe_nonnull(void* p){ if(p == NULL) terra_panic(\"null class reference\"); return p; }\n");
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline long long terra_checked_narrow(long long value, long long min_value, long long max_value){\n"
             "    if(value < min_value || value > max_value) terra_panic(\"integer conversion out of range\");\n"
