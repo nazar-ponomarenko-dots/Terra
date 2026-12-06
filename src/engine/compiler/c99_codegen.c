@@ -3679,7 +3679,14 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void terra_secure_zero(terra_slice s){\n"
             "    volatile unsigned char *p=(volatile unsigned char*)s.data;\n"
-            "    if(p == NULL) return;\n"
+            );
+        if (gen->safe) {
+            append_str(gen,
+                "    if(s.len != 0 && p == NULL) terra_panic(\"invalid secure_zero slice\");\n");
+        } else {
+            append_str(gen, "    if(p == NULL) return;\n");
+        }
+        append_str(gen,
             "    for(size_t i=0;i<s.len;i++) p[i]=0;\n"
             "#if defined(__GNUC__) || defined(__clang__)\n"
             "    __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");\n"
