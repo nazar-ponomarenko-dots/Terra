@@ -215,6 +215,8 @@ planned here because it changes codegen, IR and language semantics.
   method dispatch.
 - [x] In `--safe`, reject slices of local arrays or record storage that escape
   the function which owns their backing storage.
+- [x] Track slices derived from raw pointers, native calls, or unsafe Terra
+  functions; require an unsafe block for indexing, slicing, or passing them.
 - [ ] Emit `default: zl_panic("unreachable enum state")` in every generated
   `switch` over enums/unions.
 - [ ] Add a forced, non-overridable compiler-flag profile for `--compile`:

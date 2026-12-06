@@ -51,6 +51,8 @@ must appear inside an explicit `unsafe { ... }` block. These blocks mark code
 that the compiler cannot prove safe; they do not add runtime checks. A function
 or method containing an unsafe block also requires its callers to call it from
 an `unsafe` block.
+Slices derived from raw pointers, FFI calls, or unsafe functions also remain
+inside the unsafe boundary when they are indexed, sliced, or passed onward.
 
 ```tesseract
 fn max(a: int, b: int) -> int {

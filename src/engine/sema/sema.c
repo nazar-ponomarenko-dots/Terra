@@ -37,6 +37,7 @@ typedef struct {
     const char *array_type;
     bool is_parameter;
     bool stack_slice;
+    bool untrusted_slice;
     sym_kind    kind;
     tess_type   type;
     union {
@@ -284,6 +285,7 @@ static bool scope_define(tess_scope *sc, const char *name, sym_kind kind,
             e->array_type = NULL;
             e->is_parameter = false;
             e->stack_slice = false;
+            e->untrusted_slice = false;
             e->kind  = kind;
             e->type  = type;
             if (kind == SYM_CLASS || (kind == SYM_VAR && type == TYPE_CLASS)) {
@@ -662,6 +664,8 @@ static const char *array_type_of_expr(tess_sema *s, tess_expr *e) {
     return NULL;
 }
 
+static tess_type infer_expr_type(tess_sema *s, tess_expr *e);
+
 /* True when a slice expression points into storage whose lifetime ends with
  * the current function. Safe mode must not let that descriptor escape. */
 static bool expr_is_stack_slice(tess_sema *s, tess_expr *e) {
@@ -674,6 +678,10 @@ static bool expr_is_stack_slice(tess_sema *s, tess_expr *e) {
     if (e->kind == TESS_EXPR_TERNARY)
         return expr_is_stack_slice(s, e->as.ternary.then_expr) ||
                expr_is_stack_slice(s, e->as.ternary.else_expr);
+    if (e->kind == TESS_EXPR_CALL && infer_expr_type(s, e) == TYPE_SLICE) {
+        for (size_t i = 0; i < e->as.call.arg_count; i++)
+            if (expr_is_stack_slice(s, e->as.call.args[i])) return true;
+    }
     if (e->kind != TESS_EXPR_SLICE) return false;
     tess_expr *source = e->as.slice.object;
     if (source == NULL) return false;
@@ -882,6 +890,68 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
         default:
             return TYPE_NULL;
     }
+}
+
+static bool is_slice_type_name(const char *name) {
+    return name != NULL && (strcmp(name, "slice") == 0 ||
+        strcmp(name, "terra_slice") == 0 || strncmp(name, "slice[", 6) == 0);
+}
+
+static bool expr_is_untrusted_slice(tess_sema *s, tess_expr *e) {
+    if (e == NULL) return false;
+    if (e->kind == TESS_EXPR_IDENT) {
+        sym_entry *sym = scope_lookup(s->scope, e->as.ident);
+        return sym != NULL && sym->untrusted_slice;
+    }
+    if (e->kind == TESS_EXPR_TERNARY)
+        return expr_is_untrusted_slice(s, e->as.ternary.then_expr) ||
+               expr_is_untrusted_slice(s, e->as.ternary.else_expr);
+    if (e->kind == TESS_EXPR_SLICE) {
+        tess_expr *source = e->as.slice.object;
+        return (source != NULL && infer_expr_type(s, source) == TYPE_POINTER) ||
+               expr_is_untrusted_slice(s, source);
+    }
+    if (e->kind == TESS_EXPR_CALL && e->as.call.callee != NULL) {
+        const char *ret_type = NULL;
+        bool unsafe_source = false;
+        tess_expr *callee = e->as.call.callee;
+        if (callee->kind == TESS_EXPR_IDENT) {
+            tess_fn_entry *fn = fn_table_find(&s->fns, NULL,
+                                              callee->as.ident);
+            if (fn != NULL) {
+                ret_type = fn->ret_type;
+                unsafe_source = fn->external || fn->requires_unsafe;
+            }
+        } else if (callee->kind == TESS_EXPR_MEMBER) {
+            const char *name = callee->as.member.name;
+            if (callee->as.member.object != NULL &&
+                callee->as.member.object->kind == TESS_EXPR_MODULE) {
+                tess_fn_entry *fn = fn_table_find(&s->fns, NULL, name);
+                if (fn != NULL) {
+                    ret_type = fn->ret_type;
+                    unsafe_source = fn->external || fn->requires_unsafe;
+                }
+            } else {
+                tess_class *cls = receiver_class(s, callee->as.member.object);
+                tess_method *method = cls != NULL
+                    ? class_find_method(cls, name) : NULL;
+                if (method != NULL) {
+                    ret_type = method->ret_type;
+                    unsafe_source = method->requires_unsafe;
+                } else if (name != NULL && strcmp(name, "split") == 0) {
+                    return false; /* owned runtime allocation */
+                }
+            }
+        }
+        if (is_slice_type_name(ret_type) && unsafe_source) return true;
+        if (is_slice_type_name(ret_type)) {
+            for (size_t i = 0; i < e->as.call.arg_count; i++)
+                if (expr_is_stack_slice(s, e->as.call.args[i]) ||
+                    expr_is_untrusted_slice(s, e->as.call.args[i]))
+                    return true;
+        }
+    }
+    return false;
 }
 
 const char* tess_sema_type_name(tess_expr_kind kind, const char *class_name) {
@@ -1132,6 +1202,14 @@ static const char *type_label(tess_type t) {
 static bool check_method_args(tess_sema *s, tess_expr *call,
                               tess_class *cls, tess_method *method,
                               const char *method_name, size_t argc) {
+    if (s->safe_mode && s->unsafe_depth == 0) {
+        for (size_t i = 0; i < argc; i++)
+            if (expr_is_untrusted_slice(s, call->as.call.args[i])) {
+                report(s, call->start, call->end,
+                       "slice came from an unchecked boundary; pass it inside `unsafe { ... }` in `--safe`");
+                return false;
+            }
+    }
     if (s->safe_mode && method->requires_unsafe && s->unsafe_depth == 0) {
         report(s, call->start, call->end,
                "method contains unchecked operations; call it inside `unsafe { ... }` in `--safe`");
@@ -1396,6 +1474,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
         case TESS_EXPR_INDEX: {
             if (!check_expr(s, e->as.index.object) ||
                 !check_expr(s, e->as.index.index)) return false;
+            if (s->safe_mode && s->unsafe_depth == 0 &&
+                expr_is_untrusted_slice(s, e->as.index.object)) {
+                report(s, e->start, e->end,
+                       "slice came from an unchecked boundary; index it inside `unsafe { ... }` in `--safe`");
+                return false;
+            }
             if (infer_expr_type(s, e->as.index.index) != TYPE_INT) {
                 report(s, e->as.index.index->start, e->as.index.index->end,
                        "array and pointer index must be an integer");
@@ -1433,6 +1517,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
             return true;
         case TESS_EXPR_SLICE: {
             if (!check_expr(s, e->as.slice.object)) return false;
+            if (s->safe_mode && s->unsafe_depth == 0 &&
+                expr_is_untrusted_slice(s, e->as.slice.object)) {
+                report(s, e->start, e->end,
+                       "slice came from an unchecked boundary; slice it inside `unsafe { ... }` in `--safe`");
+                return false;
+            }
             if (e->as.slice.start != NULL) {
                 if (!check_expr(s, e->as.slice.start)) return false;
                 if (infer_expr_type(s, e->as.slice.start) != TYPE_INT) {
@@ -2079,6 +2169,14 @@ static bool check_fn_call(tess_sema *s, tess_expr *callee, size_t argc,
     if (fn == NULL && module != NULL)
         fn = fn_table_find(&s->fns, NULL, name);
     if (fn == NULL) return true;
+    if (s->safe_mode && s->unsafe_depth == 0) {
+        for (size_t i = 0; i < argc; i++)
+            if (args != NULL && expr_is_untrusted_slice(s, args[i])) {
+                report(s, callee->start, callee->end,
+                       "slice came from an unchecked boundary; pass it inside `unsafe { ... }` in `--safe`");
+                return false;
+            }
+    }
     if (s->safe_mode && fn->external && s->unsafe_depth == 0) {
         report(s, callee->start, callee->end,
                "native C calls are unchecked in `--safe`; put the call inside `unsafe { ... }`");
@@ -2292,6 +2390,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         declared->stack_slice =
                             infer_expr_type(s, value) == TYPE_SLICE &&
                             expr_is_stack_slice(s, value);
+                    if (declared != NULL)
+                        declared->untrusted_slice =
+                            infer_expr_type(s, value) == TYPE_SLICE &&
+                            expr_is_untrusted_slice(s, value);
                 } else if (visible == NULL || visible->kind != SYM_VAR) {
                     tess_type var_type = infer_expr_type(s, value);
                     tess_class *var_cls = NULL;
@@ -2329,6 +2431,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         declared->stack_slice =
                             infer_expr_type(s, value) == TYPE_SLICE &&
                             expr_is_stack_slice(s, value);
+                    if (declared != NULL)
+                        declared->untrusted_slice =
+                            infer_expr_type(s, value) == TYPE_SLICE &&
+                            expr_is_untrusted_slice(s, value);
                 } else {
                     /* Existing variable: enforce assignment compatibility. */
                     tess_type target_type = infer_expr_type(s, target);
@@ -2347,8 +2453,11 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         report(s, st->start, st->end, msg);
                         return false;
                     }
-                    if (visible->type == TYPE_SLICE)
+                    if (visible->type == TYPE_SLICE) {
                         visible->stack_slice = expr_is_stack_slice(s, value);
+                        visible->untrusted_slice =
+                            expr_is_untrusted_slice(s, value);
+                    }
                 }
             } else {
                 /* Member assignment: the object must resolve, and the field
