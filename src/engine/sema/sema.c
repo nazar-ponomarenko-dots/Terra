@@ -651,15 +651,19 @@ static const char *array_type_of_expr(tess_sema *s, tess_expr *e) {
     if (e->kind == TESS_EXPR_SLICE) {
         const char *source = array_type_of_expr(s, e->as.slice.object);
         if (source == NULL) return NULL;
+        if (strncmp(source, "slice[", 6) == 0) return source;
         const char *open = strchr(source, '[');
         const char *close = open != NULL ? strchr(open, ']') : NULL;
-        if (open == NULL || close == NULL || close[1] != '\0') return NULL;
-        size_t element_len = (size_t)(close - open - 1);
+        if (open == NULL || close == NULL) return NULL;
+        size_t prefix_len = (size_t)(open - source);
+        size_t suffix_len = strlen(close + 1);
+        size_t element_len = prefix_len + suffix_len;
         char *slice_type = tess_arena_alloc(&s->program->arena,
                                              element_len + sizeof("slice[]"));
         if (slice_type == NULL) return NULL;
         memcpy(slice_type, "slice[", 6);
-        memcpy(slice_type + 6, open + 1, element_len);
+        memcpy(slice_type + 6, source, prefix_len);
+        memcpy(slice_type + 6 + prefix_len, close + 1, suffix_len);
         slice_type[6 + element_len] = ']';
         slice_type[7 + element_len] = '\0';
         return slice_type;
