@@ -1,6 +1,6 @@
 // A small 2x2 matrix product using scalar fields while arrays are being
 // designed for the language.
-Matrix2 {
+class Matrix2 {
     m00: int;
     m01: int;
     m10: int;

@@ -1,12 +1,12 @@
 struct Inner { value: i32; }
 struct Outer { inner: Inner; }
 
-fn bump(p: Outer): Outer {
+fn bump(p: Outer) -> Outer {
     p.inner.value = p.inner.value + 1;
     return p;
 }
 
-fn make_inner(): Inner {
+fn make_inner() -> Inner {
     return Inner { value: 41 };
 }
 

@@ -1,0 +1,499 @@
+# Terra Syntax
+
+> **Status: design draft for the 0.2 syntax refactor.** This document records
+> the syntax agreed during design review. It describes the *target* syntax,
+> not everything the current compiler accepts. Still-supported old forms are
+> listed in [Compatibility](#compatibility). When this document and the
+> compiler disagree, the compiler is the prototype and this document is the
+> plan.
+
+## Design principles
+
+1. **Readability first.** Every construct is judged by how quickly a beginner
+   can read it. Cleverness that needs explanation loses to a boring form that
+   reads itself.
+2. **C power, Python ease.** The language should be able to do what C does
+   (pointers, C ABI, inline assembly, freestanding output) while day-to-day
+   code reads like Python.
+3. **Explicit where it removes ambiguity, terse where the meaning is
+   obvious.** `class Box`, `fn` on methods, `@math.sqrt`, `Box.new`,
+   `unsafe { }` are explicit. `x = 5`, `for i in 0..n`, `int(s)`,
+   `f"{name}"` are terse.
+4. **One rule per concept.** Named parameters, fields and `let` annotations
+   all use `name: type`. A method is a function, so it starts with `fn`.
+5. **No C++ ceremony.** No `::`, no `<<` for I/O, no operator overloading
+   disguised as a shift. `put(a, b, c)` is a function call.
+6. **Precision on demand.** `x = 5` infers the type; `let x: int = 5` gives
+   exact control when the program needs it.
+7. **Familiar words.** `null`, `self`, `else if`, `//` comments are chosen
+   because most readers already know them.
+8. **Do not break existing programs during the prototype.** New forms are
+   preferred; old forms keep parsing until the formatter and the language
+   specification make removal safe.
+
+## Program shape
+
+A program is a sequence of statements. Top-level statements are allowed, so
+small scripts stay small:
+
+```t
+put("Hello, Tesseract!");
+```
+
+An explicit entry point is optional:
+
+```t
+fn main() {
+    put("Hello, Tesseract!");
+}
+```
+
+```t
+fn main() -> int {
+    // ...
+    return 0;
+}
+```
+
+- Statements end with `;`.
+- `fn main()` is used when a program is an application; `fn main() -> int`
+  is used when the exit code matters.
+- Top-level script statements are kept for examples, tests and quick tools.
+
+## Declarations and types
+
+### Variables
+
+```t
+x = 5;              // declare, type inferred (default style)
+let x = 5;          // explicit declaration, type inferred
+let x: int = 5;     // explicit declaration, exact type
+x = 6;              // assignment
+```
+
+`x = 5` is the everyday form. `let` exists for readers who want the
+declaration to be visible at a glance, and `let x: T` exists when the exact
+type matters (C ABI widths, slices, pointers, records).
+
+### Types
+
+```t
+int            // default integer
+float          // default floating point
+str            // string
+bool           // boolean
+i8  i16  i32  i64
+u8  u16  u32  u64
+c_int  c_uint  c_long  c_ulong  // C ABI widths, plus their friends
+slice[i32]     // slice: pointer + length
+array[i32, 3]  // fixed-size array (form pending final confirmation)
+*i32           // pointer to i32
+volatile i32   // volatile-qualified value
+```
+
+The C-style spellings `i32[3]` and `i32*` remain accepted for compatibility,
+but new code uses the prefix/`array` forms.
+
+### Functions
+
+```t
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+```
+
+- Parameters are `name: type`.
+- The return type follows `->`.
+- `-> void` may be omitted.
+- External C functions use the same shape with `extern`:
+
+```t
+extern fn printf(format: str, ...) -> i32;
+```
+
+## Statements and control flow
+
+### `if`
+
+```t
+if (n % 2 == 0) {
+    put("Even");
+} else if (n < 0) {
+    put("Negative");
+} else {
+    put("Odd");
+}
+```
+
+Parentheses around the condition are the preferred form. The unparenthesized
+form `if n % 2 == 0 { ... }` keeps parsing.
+
+`if` is also an expression (see [Ternary and if-expression](#ternary-and-if-expression)).
+
+### `while`
+
+```t
+while (i < 10) {
+    i = i + 1;
+}
+```
+
+### `for`
+
+```t
+for i in 0..10 { }        // 0, 1, ..., 9
+for i in 0..=n { }        // 0, 1, ..., n
+for x in items { }       // iterate over an array, slice or string
+```
+
+- `..` is exclusive of the upper bound.
+- `..=` is inclusive.
+- The C-style header `for (init; cond; step) { }` remains accepted for
+  compatibility.
+
+### `match`
+
+```t
+let result = match op {
+    case "+" => add(a, b),
+    case "-" => sub(a, b),
+    else => 0,
+};
+```
+
+- `match` is an expression and can be assigned or returned.
+- `case` introduces each arm; `=>` separates the pattern from the body.
+- Arms are comma-separated.
+- There is no fallthrough and no `break`.
+- `else` is required unless the arms are exhaustive over an enum (once
+  enums exist).
+
+The current implementation lowers `match` to a chain of ternaries, so the
+matched value is evaluated once per arm. Bind it to a variable first when it
+has side effects.
+
+### `break`, `continue`, `return`
+
+```t
+while (running) {
+    if (done) { break; }
+    if (skip) { continue; }
+}
+return value;
+```
+
+## Expressions
+
+### Literals
+
+```t
+42
+0xFF
+0b1010
+3.14
+"text"
+true
+false
+null
+[1, 2, 3]
+Point { x: 1, y: 2 }
+```
+
+### Operators
+
+```t
+!a  -a  ~a          // unary
+a * b  a / b  a % b
+a + b  a - b
+a << b  a >> b
+a & b
+a ^ b
+a | b
+a == b  a != b  a < b  a <= b  a > b  a >= b
+a && b  a || b
+&x                  // address of
+*p                  // dereference
+a[i]                // index
+a[start:end]        // slice
+```
+
+### Ternary and if-expression
+
+Both forms are supported:
+
+```t
+let m = cond ? a : b;
+let m = if cond { a } else { b };
+```
+
+`?:` is compact for a one-line choice; `if ... { } else { }` scales to
+`else if` and reads like the statement form.
+
+### String interpolation
+
+```t
+f"Привет, {name}! Сумма от 1 до {n} равна {sum}."
+```
+
+- An `f` prefix marks an interpolated string.
+- `{expr}` inserts a value; numbers are converted automatically.
+- `{{` and `}}` are literal braces (proposed detail).
+- Plain `"..."` strings are unchanged, and `+` concatenation still works.
+
+### Calls and builtins
+
+```t
+put("value: ", x, "\n");    // variadic output
+int(text);                 // conversion
+float(text);
+input();                   // read a line
+len(items);
+str(x);
+assert(cond);
+```
+
+`put` accepts any number of arguments and prints them in order. The checked
+parsers `int_from_str`/`float_from_str` remain available when failure must be
+reported instead of panicking.
+
+## Objects
+
+### `class`
+
+```t
+class Box {
+    value: int;
+
+    fn doubled() -> int {
+        return self.value * 2;
+    }
+}
+
+let b = Box.new;      // create a zeroed instance
+let c = Box.init(21); // create and run the constructor
+```
+
+- `class` declares a reference type.
+- `self` is the receiver.
+- `.new` creates an instance; `init(...)` is the constructor method.
+- Methods are declared with `fn`, exactly like free functions.
+
+### `record`
+
+```t
+record Point {
+    x: i32;
+    y: i32;
+}
+
+let p = Point { x: 1, y: 2 };
+```
+
+`record` declares a value type with no hidden allocation. Record literals use
+`Name { field: value }`.
+
+### `struct` and `union`
+
+`struct` and `union` keep their C meaning and C layout for interoperation:
+
+```t
+struct Device {
+    value: volatile i32;
+}
+
+union Register {
+    bits: u32;
+    bytes: u8[4];
+}
+```
+
+## Modules, imports and C interop
+
+```t
+import math;              // Terra module (not implemented yet)
+@math.sqrt(16.0);         // module member
+
+import "stdio.h" as stdio; // C header
+extern fn printf(format: str, ...) -> i32;
+
+link "gtk-3";             // link a native library
+```
+
+- `@name.member` explicitly means "member of a library/module".
+- Quoted imports are C headers; their prototypes are auto-imported.
+- `link "lib";` passes the library to the C linker in `--compile` mode.
+
+## Unsafe and system programming
+
+```t
+unsafe {
+    let p: *i32 = &values[0];
+    *(p + 1) = 7;
+    asm volatile("nop");
+}
+
+unsafe fn raw_copy(dst: *u8, src: *u8, n: int) {
+    // ...
+}
+```
+
+In `--safe` builds, raw pointer operations, native C calls and inline
+assembly must appear inside `unsafe { ... }`. Callers of an `unsafe fn` (or of
+a function containing an unsafe block) must also opt in. Unsafe blocks mark
+what the compiler cannot prove; they do not add runtime checks.
+
+## Comments
+
+```t
+// line comment
+
+/* block comment */
+
+/// documentation comment
+```
+
+## Style conventions
+
+- 4-space indentation, no tabs.
+- `snake_case` for functions and variables.
+- `CamelCase` for types.
+- `UPPER_CASE` for constants and macros.
+- Braces on the same line as the construct.
+- One statement per line.
+
+## Compatibility
+
+| Concept | Preferred | Still parsed |
+|---|---|---|
+| Function declaration | `fn f(a: int) -> int { }` | `f(a: int): int { }` |
+| Method declaration | `fn m() { }` | `m() { }` |
+| Class declaration | `class C { }` | `C { }` |
+| `if` condition | `if (cond) { }` | `if cond { }` |
+| `for` loop | `for i in 0..n { }` | `for (init; cond; step) { }` |
+| Pointer type | `*T` | `T*` |
+| Array type | `array[T, N]` (pending) | `T[N]` |
+| Return type | `-> T` | `: T` |
+
+The ternary `?:` is not legacy: it is a supported alternative to the
+`if`-expression.
+
+## Implementation status
+
+Audited by running each form through `terra --check` and by scanning every
+file in `examples/` (31 files) and the unit tests. Legend: ✅ implemented,
+⚠️ only a legacy form is implemented, ❌ not implemented.
+
+| Feature | Status | Notes |
+|---|---|---|
+| `;` statement terminator | ✅ | |
+| Top-level statements | ✅ | |
+| `fn main()` / `fn main() -> int` | ✅ | `main` must take no parameters |
+| `x = 5` declaration | ✅ | |
+| `let x = 5`, `let x: T = 5` | ✅ | |
+| `let x: T;` without initializer | ❌ | `let` always requires `=` |
+| Primitives, `slice[T]`, `volatile T` | ✅ | |
+| `array[T, N]` | ✅ | normalizes to the internal `T[N]` form |
+| `*T` | ✅ | normalizes to the internal `T*` form |
+| `fn f(...) -> T` | ✅ | |
+| `f(...): T` | ⚠️ | legacy return-type form still parses |
+| `extern fn` | ✅ | |
+| `if (cond)`, `else if` | ✅ | parenthesized and bare conditions both parse |
+| `while (cond)` | ✅ | |
+| `for i in a..b`, `for x in items` | ✅ | ranges lower to a C-style loop; foreach is native |
+| `match` | ✅ | lowers to a ternary chain; the scrutinee is re-evaluated per arm |
+| `break`, `continue`, `return` | ✅ | |
+| `?:` | ✅ | |
+| `if` expression | ❌ | `if` is a statement only |
+| `f"..."` interpolation | ✅ | `{expr}`, `{{` and `}}` |
+| Variadic `put(a, b, c)` | ✅ | each argument prints on its own line |
+| `int()`, `float()`, `input()`, `len()`, `str()`, `assert()` | ✅ | |
+| `&x`, `*p`, `a[i]`, `a[1:3]` | ✅ | |
+| `class C { }` | ✅ | bare `C { }` also parses |
+| `fn` methods | ✅ | bare methods also parse |
+| `self` | ✅ | |
+| `Box.new`, `Box.init(...)` | ✅ | |
+| `record` keyword | ✅ | parsed like `struct`, without C-layout promises |
+| `struct` / `union` | ✅ | |
+| `Point { x: 1 }` literal | ✅ | |
+| `import math;` | ⚠️ | only the built-in `math` module; file modules unsupported |
+| `@math.sqrt` | ✅ | |
+| `import "stdio.h" as stdio` | ✅ | |
+| `link "lib"` | ✅ | |
+| `unsafe { }` | ✅ | |
+| `unsafe fn` | ✅ | the body and the call sites are unchecked boundaries |
+| `asm volatile("...")` | ✅ | |
+| `//`, `/* */`, `///` | ✅ | `///` is lexed as a line comment |
+
+### Examples
+
+All examples in `examples/` now use the preferred forms; none of them relies
+on a legacy spelling. `syntax_tour.t` exercises the whole set at once
+(records, classes with `fn` methods, `array[T, N]`, `*T`, range and foreach
+loops, `match`, f-strings, `unsafe fn`) and is part of the e2e suite in both
+normal and `--safe` modes.
+
+`gtk.t` is the only example that does not pass `--safe` on its own: it calls
+native C functions outside an `unsafe` block and needs GTK headers to build,
+so it is not part of the e2e suite.
+
+The unit tests embed legacy syntax too (bare classes, `: T` returns, `T*`,
+`T[N]`, C-style `for`): roughly 29 such snippets in `tests/frontend_test.c`,
+22 in `tests/sema_test.c`, 27 in `tests/codegen_test.c`.
+
+## Decision log
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Function keyword | `fn` |
+| 2 | Parameter syntax | `name: type` |
+| 3 | Return type | `-> T` |
+| 4 | Variable declaration | `x = 5` by default; `let x: T = 5` for exact types |
+| 5 | Semicolons | Required (for now) |
+| 6 | `if` parentheses | Preferred |
+| 7 | `else if` vs `elif` | `else if` |
+| 8 | `for` loops | `for i in 0..n`, `for x in items` |
+| 9 | Class keyword | `class` |
+| 10 | Methods | Declared with `fn` |
+| 11 | Blocks | Braces |
+| 12 | Module access | `@math.sqrt` |
+| 13 | Output | Variadic `put(a, b, c)` |
+| 14 | String interpolation | `f"...{expr}..."` |
+| 15 | Input | `input()` |
+| 16 | String to number | `int(s)`, `float(s)` |
+| 17 | Ranges | `..` exclusive, `..=` inclusive |
+| 18 | Object creation | `Box.new`, `Box.init(...)` |
+| 19 | Receiver | `self` |
+| 20 | Conditional expression | Both `?:` and `if ... { } else { }` |
+| 21 | `match` | Hybrid: `case` + `=>`, comma arms, expression, no fallthrough |
+| 22 | Comments | `//`, `/* */`, `///` |
+| 23 | Slice type | `slice[T]` |
+| 24 | Array type | `array[T, N]` (pending final confirmation) |
+| 25 | Pointer type | `*T` |
+| 26 | Record literal | `Point { x: 1 }` |
+| 27 | Value record keyword | `record`; `struct` stays for C layout |
+| 28 | Unsafe | `unsafe { }` block and `unsafe fn` |
+| 29 | C function declaration | `extern fn` |
+| 30 | Null pointer | `null` |
+| 31 | Terra module import | `import math;` then `@math.sqrt(...)` |
+| 32 | Entry point | `fn main()` by default; `fn main() -> int` optional |
+
+## Open questions
+
+- **Array type**: `array[i32, 3]` (consistent with `slice[i32]`) versus
+  `[i32; 3]` (shortest) versus the current `i32[3]`. Decision 24 is pending.
+- **`let` mutability**: does `let` mean immutable (Rust) or just "explicit
+  declaration" (JavaScript)? Today `let sum = 0;` can be reassigned.
+- **Typo safety**: `x = 5` declares when `x` does not exist. Should an
+  assignment to an unknown name inside a function declare a variable, or be
+  an error that asks for `let`?
+- **Shadowing rules**: may a nested block redeclare an outer name?
+- **`enum` declaration**: needed before `match` exhaustiveness is meaningful.
+- **Generics**: `class Box[T] { }` or nothing for now?
+- **Error handling**: `Result`-style values, exceptions, or panics only?
+- **Module system**: file layout, visibility, package manifests.
+- **Null safety**: are pointers nullable by default; is there an optional type?
+- **`asm` syntax**: keep `asm volatile("...")` or move to a block form.
+- **`put` vs `print`**: both exist today; decide whether one is canonical.
+- **String escapes and raw strings**: `\n`, `\t`, `r"..."`, multiline strings.
+- **`match` arm bodies**: when an arm needs several statements, is the body a
+  block `{ }` that returns its last expression?

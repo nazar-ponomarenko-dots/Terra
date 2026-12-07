@@ -4,16 +4,16 @@ struct Device {
 
 union Register {
     bits: u32;
-    bytes: u8[4];
+    bytes: array[u8, 4];
 }
 
 fn main() {
-    let values: i32[4] = [1, 2, 3, 4];
+    let values: array[i32, 4] = [1, 2, 3, 4];
     let view: slice[i32] = values[1:3];
     assert(len(view) == 2);
 
     unsafe {
-        let first: i32* = &values[0];
+        let first: *i32 = &values[0];
         *(first + 1) = 7;
         asm volatile("nop");
     }

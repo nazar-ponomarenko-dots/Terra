@@ -1,12 +1,12 @@
-TestClass {
+class TestClass {
     a: int;
     b: str;
 
-    c {
+    fn c() {
         put("Hello!");
     }
 
-    show(prefix: str) {
+    fn show(prefix: str) {
         put(prefix);
         put(b);
     }

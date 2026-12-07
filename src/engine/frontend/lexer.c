@@ -45,8 +45,10 @@ static tess_token_kind keyword_kind(const tess_lexer *lx, size_t start,
     if (lexeme_is(lx, start, end, "volatile")) return TESS_TOK_KW_VOLATILE;
     if (lexeme_is(lx, start, end, "struct")) return TESS_TOK_KW_STRUCT;
     if (lexeme_is(lx, start, end, "union")) return TESS_TOK_KW_UNION;
+    if (lexeme_is(lx, start, end, "record")) return TESS_TOK_KW_RECORD;
     if (lexeme_is(lx, start, end, "class")) return TESS_TOK_KW_CLASS;
     if (lexeme_is(lx, start, end, "unsafe")) return TESS_TOK_KW_UNSAFE;
+    if (lexeme_is(lx, start, end, "match")) return TESS_TOK_KW_MATCH;
     return TESS_TOK_IDENT;
 }
 
@@ -261,7 +263,16 @@ bool tess_lexer_next(tess_lexer *lx, tess_token *out) {
     }
     switch (c) {
         case '@': return one(lx, out, TESS_TOK_AT, 1);
-        case '.': return one(lx, out, TESS_TOK_DOT, 1);
+        case '.': {
+            if (lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == '.') {
+                bool inclusive = lx->pos + 2 < lx->len &&
+                                 lx->src[lx->pos + 2] == '=';
+                return one(lx, out,
+                           inclusive ? TESS_TOK_DOTDOTEQ : TESS_TOK_DOTDOT,
+                           inclusive ? 3 : 2);
+            }
+            return one(lx, out, TESS_TOK_DOT, 1);
+        }
         case ':': return one(lx, out, TESS_TOK_COLON, 1);
         case ';': return one(lx, out, TESS_TOK_SEMI, 1);
         case ',': return one(lx, out, TESS_TOK_COMMA, 1);
@@ -289,6 +300,9 @@ bool tess_lexer_next(tess_lexer *lx, tess_token *out) {
         case '=':
             if (has_next && n == '=') {
                 return one(lx, out, TESS_TOK_EQEQ, 2);
+            }
+            if (has_next && n == '>') {
+                return one(lx, out, TESS_TOK_FATARROW, 2);
             }
             return one(lx, out, TESS_TOK_EQ, 1);
         case '<':
@@ -332,6 +346,8 @@ const char *tess_token_kind_name(tess_token_kind kind) {
         case TESS_TOK_STRING: return "string";
         case TESS_TOK_AT: return "`@`";
         case TESS_TOK_DOT: return "`.`";
+        case TESS_TOK_DOTDOT: return "`..`";
+        case TESS_TOK_DOTDOTEQ: return "`..=`";
         case TESS_TOK_ELLIPSIS: return "`...`";
         case TESS_TOK_COLON: return "`:`";
         case TESS_TOK_SEMI: return "`;`";
@@ -344,8 +360,11 @@ const char *tess_token_kind_name(tess_token_kind kind) {
         case TESS_TOK_RBRACKET: return "`]`";
         case TESS_TOK_KW_STRUCT: return "`struct`";
         case TESS_TOK_KW_UNION: return "`union`";
+        case TESS_TOK_KW_RECORD: return "`record`";
         case TESS_TOK_KW_CLASS: return "`class`";
         case TESS_TOK_KW_UNSAFE: return "`unsafe`";
+        case TESS_TOK_KW_MATCH: return "`match`";
+        case TESS_TOK_FATARROW: return "`=>`";
         case TESS_TOK_ARROW: return "`->`";
         case TESS_TOK_QUESTION: return "`?`";
         case TESS_TOK_BANG: return "`!`";

@@ -112,9 +112,9 @@ static void test_safe_mode(void) {
     if (code != NULL) {
         check(strstr(code, "terra_checked_add(a, 3)") != NULL,
               "safe mode wraps integer addition in a checked helper");
-        check(strstr(code, "terra_checked_shl(a, 4)") != NULL,
+        check(strstr(code, "terra_checked_shl(a, terra_checked_shift_count(") != NULL,
               "safe mode wraps left shift in a checked helper");
-        check(strstr(code, "terra_checked_shr(shifted, 1)") != NULL,
+        check(strstr(code, "terra_checked_shr(shifted, terra_checked_shift_count(") != NULL,
               "safe mode wraps right shift in a checked helper");
         check(strstr(code, "terra_check_index") != NULL,
               "safe mode bounds-checks array indexing");
@@ -301,7 +301,7 @@ static void test_functions_and_c99_scopes(void) {
               "generator emits standard C declarations");
         check(strstr(code, "static int64_t add(int64_t a, int64_t b);") != NULL,
               "function prototype is emitted before use");
-        check(strstr(code, "long long x = add(2, 3);") != NULL,
+        check(strstr(code, "int64_t x = add(2, 3);") != NULL,
               "function result is assigned with an explicit C type");
         free(code);
     }
@@ -470,7 +470,7 @@ static void test_safe_negation_codegen(void) {
     char *code = c99_codegen_generate_mode(program, false, true);
     check(code != NULL, "safe-negation program generates");
     if (code != NULL) {
-        check(strstr(code, "terra_checked_neg(x)") != NULL,
+        check(strstr(code, "terra_checked_neg((long long)(x))") != NULL,
               "safe unary negation uses the checked helper");
         check(strstr(code, "long long terra_checked_neg(long long a)") != NULL,
               "the checked negation helper is emitted");

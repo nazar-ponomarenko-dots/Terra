@@ -1,23 +1,23 @@
 /* Regression coverage for class-returning calls, slice fields, string
  * arrays, fixed-size array parameters, and binary array lengths. */
-Node {
+class Node {
     val: int;
-    get: Node {
+    fn get() -> Node {
         return Node.new;
     }
 }
 
-S {
+class S {
     data: slice[int];
 }
 
-fn make(v: int): Node {
+fn make(v: int) -> Node {
     let n = Node.new;
     n.val = v;
     return n;
 }
 
-fn sum(xs: int[3]): int {
+fn sum(xs: array[int, 3]) -> int {
     return xs[0] + xs[1] + xs[2];
 }
 
@@ -31,7 +31,7 @@ fn main() {
     m.val = 2;
 
     let words = ["ab", "cd"];
-    let digits: int[0b11] = [7, 8, 9];
+    let digits: array[int, 0b11] = [7, 8, 9];
 
     put(sum(digits) + len(view.data) + n.val + m.val + len(words));
 }

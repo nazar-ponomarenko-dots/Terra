@@ -775,7 +775,7 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     if (is_unsigned_integer_type_name(ret))
                         return tess_type_to_c(ret);
                     if (narrow_signed_bounds(ret, &signed_min, &signed_max))
-                        return ret;
+                        return tess_type_to_c(ret);
                     if (is_pointer_type_name(ret)) return "void*";
                     if (strcmp(ret, "str") == 0 || strcmp(ret, "string") == 0)
                         return "const char*";
@@ -807,7 +807,7 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     if (is_unsigned_integer_type_name(ret))
                         return tess_type_to_c(ret);
                     if (narrow_signed_bounds(ret, &signed_min, &signed_max))
-                        return ret;
+                        return tess_type_to_c(ret);
                     if (strcmp(ret, "str") == 0 || strcmp(ret, "string") == 0)
                         return "const char*";
                     if (is_float_type_name(ret)) return float_c_type(ret);
@@ -1172,7 +1172,10 @@ static const char *expr_element_type(c99_codegen *gen, tess_expr *expr) {
         return expr_type_name(gen, expr->as.unary.operand);
     if (expr->kind == TESS_EXPR_UNARY && expr->as.unary.op == TESS_UN_DEREFERENCE)
         return expr_element_type(gen, expr->as.unary.operand);
-    if (expr->kind == TESS_EXPR_ARRAY) return array_is_float(gen, expr) ? "f64" : "i64";
+    if (expr->kind == TESS_EXPR_ARRAY)
+        return array_is_float(gen, expr)
+                   ? "f64"
+                   : array_is_string(gen, expr) ? "str" : "i64";
     if (expr->kind == TESS_EXPR_SLICE) return expr_element_type(gen, expr->as.slice.object);
     if (expr->kind == TESS_EXPR_IDENT) type = get_var_element(gen, expr->as.ident);
     if (expr->kind == TESS_EXPR_MEMBER) type = member_field_type(gen, expr);
@@ -1986,7 +1989,7 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     append_safe_index_value(gen, expr->as.slice.start);
                     append_str(gen, ", ");
                     append_safe_index_value(gen, expr->as.slice.end);
-                    append_fprintf(gen, "), %s, sizeof(%s))",
+                    append_fprintf(gen, ", %s, sizeof(%s))",
                                    expr->as.slice.end ? "true" : "false",
                                    tess_type_to_c(element));
                     break;
@@ -2012,7 +2015,7 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     append_safe_index_value(gen, expr->as.slice.start);
                     append_str(gen, ", ");
                     append_safe_index_value(gen, expr->as.slice.end);
-                    append_fprintf(gen, "), %s, sizeof(%s))",
+                    append_fprintf(gen, ", %s, sizeof(%s))",
                                    expr->as.slice.end ? "true" : "false",
                                    tess_type_to_c(fixed_element));
                     break;
@@ -2402,36 +2405,52 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             if (!expr->as.call.callee) {
                 gen->failed = true;
                 append_str(gen, "/* UNSUPPORTED_CALL */");
-            } else if (call_name != NULL && arg0 != NULL &&
+            } else if (call_name != NULL &&
                        (strcmp(call_name, "put") == 0 ||
                         strcmp(call_name, "print") == 0 ||
                         strcmp(call_name, "putln") == 0)) {
-                /* Dispatch by argument type: put_int / put_float / put_str.
-                 * String literals carry their byte length in the AST, so they
-                 * print through embedded NULs via the length-aware put_len. */
-                if (arg0->kind == TESS_EXPR_STRING) {
-                    gen->runtime_used |= RT_PUT_LEN;
-                    append_str(gen, "put_len(");
-                    append_c_string_literal(gen, arg0->as.string.data,
-                                            arg0->as.string.len);
-                    char lenbuf[32];
-                    snprintf(lenbuf, sizeof lenbuf, "%zu",
-                             arg0->as.string.len);
-                    append_str(gen, ", ");
-                    append_str(gen, lenbuf);
-                    append_str(gen, ")");
+                /* `put` is variadic: print every argument in order. Each
+                 * argument dispatches by type to put_int / put_float /
+                 * put_str; string literals keep their byte length so
+                 * embedded NULs survive. Several arguments become one
+                 * comma expression. */
+                if (expr->as.call.arg_count == 0) {
+                    append_str(gen, "((void)0)");
                     break;
                 }
-                if (expr_is_string_like(gen, arg0) || expr_is_null(gen, arg0)) {
-                    gen->runtime_used |= RT_PUT_STR;
-                    append_str(gen, "put_str");
-                } else if (expr_is_float_like(gen, arg0)) {
-                    gen->runtime_used |= RT_PUT_FLOAT;
-                    append_str(gen, "put_float");
-                } else {
-                    gen->runtime_used |= RT_PUT_INT;
-                    append_str(gen, "put_int");
+                if (expr->as.call.arg_count > 1) append_str(gen, "(");
+                for (size_t i = 0; i < expr->as.call.arg_count; i++) {
+                    tess_expr *arg = expr->as.call.args[i];
+                    if (i > 0) append_str(gen, ", ");
+                    if (arg == NULL) { append_str(gen, "0"); continue; }
+                    if (arg->kind == TESS_EXPR_STRING) {
+                        gen->runtime_used |= RT_PUT_LEN;
+                        append_str(gen, "put_len(");
+                        append_c_string_literal(gen, arg->as.string.data,
+                                                arg->as.string.len);
+                        char lenbuf[32];
+                        snprintf(lenbuf, sizeof lenbuf, "%zu",
+                                 arg->as.string.len);
+                        append_str(gen, ", ");
+                        append_str(gen, lenbuf);
+                        append_str(gen, ")");
+                        continue;
+                    }
+                    if (expr_is_string_like(gen, arg) || expr_is_null(gen, arg)) {
+                        gen->runtime_used |= RT_PUT_STR;
+                        append_str(gen, "put_str(");
+                    } else if (expr_is_float_like(gen, arg)) {
+                        gen->runtime_used |= RT_PUT_FLOAT;
+                        append_str(gen, "put_float(");
+                    } else {
+                        gen->runtime_used |= RT_PUT_INT;
+                        append_str(gen, "put_int(");
+                    }
+                    c99_codegen_expr(gen, arg);
+                    append_str(gen, ")");
                 }
+                if (expr->as.call.arg_count > 1) append_str(gen, ")");
+                break;
             } else if (call_name != NULL && arg0 != NULL &&
                        strcmp(call_name, "str") == 0) {
                 if (expr_is_string_like(gen, arg0)) {
@@ -3262,6 +3281,65 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
         }
 
         case TESS_STMT_FOR: {
+            if (stmt->as.for_stmt.foreach) {
+                tess_expr *iterable = stmt->as.for_stmt.iterable;
+                const char *element = expr_element_type(gen, iterable);
+                const char *element_c =
+                    element != NULL ? tess_type_to_c(element) : "int64_t";
+                bool elem_class = element != NULL &&
+                                  is_class_name(gen, element);
+                bool fixed = object_is_fixed_array(gen, iterable);
+                size_t saved_declared = gen->declared_count;
+                size_t saved_vars = gen->var_count;
+                char value_type[160];
+                snprintf(value_type, sizeof value_type, "%s%s", element_c,
+                         elem_class ? "*" : "");
+                if (fixed) {
+                    append_indent(gen);
+                    append_str(gen, "for (size_t __for_i = 0; __for_i < ");
+                    append_sequence_length(gen, iterable);
+                    append_str(gen, "; __for_i++) {\n");
+                    gen->indent_level++;
+                    append_indent(gen);
+                    append_declarator(gen, element, stmt->as.for_stmt.foreach_var);
+                    append_str(gen, " = ");
+                    c99_codegen_expr(gen, iterable);
+                    append_str(gen, "[__for_i];\n");
+                } else {
+                    append_indent(gen);
+                    append_str(gen, "{\n");
+                    gen->indent_level++;
+                    append_indent(gen);
+                    append_str(gen, "terra_slice __for_seq = ");
+                    c99_codegen_expr(gen, iterable);
+                    append_str(gen, ";\n");
+                    append_indent(gen);
+                    append_str(gen, "for (size_t __for_i = 0; __for_i < __for_seq.len; __for_i++) {\n");
+                    gen->indent_level++;
+                    append_indent(gen);
+                    append_declarator(gen, element, stmt->as.for_stmt.foreach_var);
+                    append_fprintf(gen, " = ((%s*)__for_seq.data)[__for_i];\n",
+                                   value_type);
+                }
+                if (element != NULL)
+                    record_var_class(gen, stmt->as.for_stmt.foreach_var,
+                                     element);
+                else
+                    record_var_class(gen, stmt->as.for_stmt.foreach_var, "i64");
+                mark_declared_var(gen, stmt->as.for_stmt.foreach_var);
+                c99_codegen_body(gen, stmt->as.for_stmt.body);
+                gen->declared_count = saved_declared;
+                gen->var_count = saved_vars;
+                gen->indent_level--;
+                append_indent(gen);
+                append_str(gen, "}\n");
+                if (!fixed) {
+                    gen->indent_level--;
+                    append_indent(gen);
+                    append_str(gen, "}\n");
+                }
+                break;
+            }
             size_t saved_declared = gen->declared_count;
             size_t saved_vars = gen->var_count;
             append_indent(gen);

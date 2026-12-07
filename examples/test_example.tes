@@ -1,12 +1,12 @@
 // Code in Tesseract
-Test {
+class Test {
     value: int;
 
-    init(v: int) {
+    fn init(v: int) {
         self.value = v;
     }
 
-    double_value: int {
+    fn double_value() -> int {
         return self.value * 2;
     }
 }

@@ -112,12 +112,16 @@ struct tess_stmt {
             tess_stmt *fn_body;
             bool external; /* declaration provided by a C library */
             bool variadic; /* C-style trailing `...` */
+            bool is_unsafe; /* declared with `unsafe fn` */
         } fn;
         struct {
             tess_stmt *init;
             tess_expr *condition; /* NULL means an unconditional loop */
             tess_expr *step;
             tess_stmt *body;
+            bool foreach;        /* for x in items */
+            char *foreach_var;
+            tess_expr *iterable;
         } for_stmt;
         struct {
             char *library;

@@ -183,8 +183,8 @@ static void test_bad_lvalue(void) {
 }
 
 static void test_arity_mismatch(void) {
-    check(sema_err("put(\"a\", \"b\");"), "put with 2 args is rejected");
-    check(sema_err("put();"),            "put with 0 args is rejected");
+    check(sema_ok("put(\"a\", \"b\");"), "put with 2 args is accepted");
+    check(sema_ok("put();"),            "put with 0 args is accepted");
     check(sema_err("assert(1, 2);"),     "assert with 2 args is rejected");
 }
 
@@ -347,6 +347,34 @@ static void test_duplicate_field(void) {
           "duplicate field is rejected");
 }
 
+static void test_new_syntax(void) {
+    check(sema_ok("let n = 5;\nput(f\"n = {n}\");\n"), "f-string passes sema");
+    check(sema_ok("for i in 0..3 { put(i); }\n"), "range for passes sema");
+    check(sema_ok("for i in 1..=3 { put(i); }\n"), "inclusive range for passes sema");
+    check(sema_ok("let a = [1, 2];\nfor x in a { put(x); }\n"),
+          "foreach over an array passes sema");
+    check(sema_ok("fn total(xs: slice[int]) -> int {\n"
+                  "    acc = 0;\n"
+                  "    for x in xs { acc = acc + x; }\n"
+                  "    return acc;\n}\n"),
+          "foreach over a slice passes sema");
+    check(sema_err("for x in 5 { put(x); }\n"),
+          "foreach over an int is rejected");
+    check(sema_ok("let r = match 2 { case 1 => \"one\", else => \"many\", };\nput(r);\n"),
+          "match passes sema");
+    check(sema_err("let r = match 2 { case 1 => \"one\", };\n"),
+          "match without else is rejected");
+    check(sema_ok("fn main() { let p: *i32 = null; "
+                  "let a: array[i32, 3] = [1, 2, 3]; put(len(a)); }\n"),
+          "prefix pointer and array type pass sema");
+    check(sema_ok("record Point { x: i32; y: i32; }\n"
+                  "let p = Point { x: 1, y: 2 };\nput(p.x);\n"),
+          "record declaration passes sema");
+    check(sema_ok("unsafe fn raw(p: *i32) -> i32 { return *p; }\nfn main() { }\n"),
+          "unsafe fn passes sema");
+    check(sema_ok("put(\"a\", 1, 2.5);\n"), "variadic put passes sema");
+}
+
 int main(void) {
     test_hello();
     test_assign_then_use();
@@ -378,6 +406,7 @@ int main(void) {
     test_method_signatures();
     test_duplicate_parameter();
     test_function_semantics();
+    test_new_syntax();
 
     if (failures != 0) {
         fprintf(stderr, "%d sema test(s) failed\n", failures);

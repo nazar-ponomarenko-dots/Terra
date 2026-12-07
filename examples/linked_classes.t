@@ -1,13 +1,13 @@
 // A class may hold a reference to another class declared later, and methods
 // may be called before their definition appears in the generated C.
-Holder {
+class Holder {
     box: Box;
 
-    init(b: Box) {
+    fn init(b: Box) {
         self.box = b;
     }
 
-    reveal {
+    fn reveal() {
         put("Value: ");
         put(self.box.value);
         put("Doubled: ");
@@ -15,14 +15,14 @@ Holder {
     }
 }
 
-Box {
+class Box {
     value: int;
 
-    init(v: int) {
+    fn init(v: int) {
         self.value = v;
     }
 
-    doubled: int {
+    fn doubled() -> int {
         return self.value * 2;
     }
 }

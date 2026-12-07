@@ -2571,6 +2571,63 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
         }
 
         case TESS_STMT_FOR: {
+            if (st->as.for_stmt.foreach) {
+                if (!check_expr(s, st->as.for_stmt.iterable)) return false;
+                const char *iter_type =
+                    array_type_of_expr(s, st->as.for_stmt.iterable);
+                char element[128] = "";
+                if (iter_type != NULL) {
+                    if (strncmp(iter_type, "slice[", 6) == 0) {
+                        const char *close = strchr(iter_type + 6, ']');
+                        size_t n = close != NULL
+                                       ? (size_t)(close - (iter_type + 6)) : 0;
+                        if (n > 0 && n < sizeof element) {
+                            memcpy(element, iter_type + 6, n);
+                            element[n] = '\0';
+                        }
+                    } else {
+                        const char *open = strchr(iter_type, '[');
+                        size_t n = open != NULL ? (size_t)(open - iter_type)
+                                                : strlen(iter_type);
+                        if (n > 0 && n < sizeof element) {
+                            memcpy(element, iter_type, n);
+                            element[n] = '\0';
+                        }
+                    }
+                }
+                if (element[0] == '\0') {
+                    report(s, st->as.for_stmt.iterable->start,
+                           st->as.for_stmt.iterable->end,
+                           "cannot iterate over this value; expected an array or slice");
+                    return false;
+                }
+                tess_scope loop_scope;
+                if (!push_scope(s, &loop_scope, false)) {
+                    report(s, st->start, st->end,
+                           "out of memory while analysing loop scope");
+                    return false;
+                }
+                tess_class *elem_cls = NULL;
+                tess_type elem_type = type_from_name(s, element, &elem_cls);
+                if (!scope_define(s->scope, st->as.for_stmt.foreach_var,
+                                  SYM_VAR, elem_type, elem_cls, -1, false)) {
+                    report(s, st->start, st->end, "duplicate loop variable");
+                    pop_scope(s);
+                    return false;
+                }
+                const char *elem_record = record_type_name(s, element);
+                if (elem_record != NULL)
+                    scope_lookup_own(s->scope, st->as.for_stmt.foreach_var)
+                        ->record_name = elem_record;
+                if (strchr(element, '[') != NULL)
+                    scope_lookup_own(s->scope, st->as.for_stmt.foreach_var)
+                        ->array_type = element;
+                s->loop_depth++;
+                bool ok = check_stmt(s, st->as.for_stmt.body);
+                s->loop_depth--;
+                pop_scope(s);
+                return ok;
+            }
             tess_scope loop_scope;
             if (!push_scope(s, &loop_scope, false)) {
                 report(s, st->start, st->end,
@@ -3142,7 +3199,9 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 return false;
             }
             s->current_fn = st;
+            if (st->as.fn.is_unsafe) s->unsafe_depth++;
             bool ok = check_stmt(s, st->as.fn.fn_body);
+            if (st->as.fn.is_unsafe) s->unsafe_depth--;
             s->current_fn = NULL;
             pop_scope(s);
             return ok;
@@ -3174,15 +3233,15 @@ bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
 
     /* Register built-in functions */
     bool builtins_ok =
-        scope_define(s.scope, "put",    SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
+        scope_define(s.scope, "put",    SYM_BUILTIN, TYPE_NULL, NULL, 0, true) &&
         scope_define(s.scope, "assert", SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
         scope_define(s.scope, "len",    SYM_BUILTIN, TYPE_INT, NULL, 1, false) &&
         scope_define(s.scope, "str",    SYM_BUILTIN, TYPE_STR, NULL, 1, false) &&
         scope_define(s.scope, "int",    SYM_BUILTIN, TYPE_INT, NULL, 1, false) &&
         scope_define(s.scope, "float",  SYM_BUILTIN, TYPE_FLOAT, NULL, 1, false) &&
-        scope_define(s.scope, "print",  SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
+        scope_define(s.scope, "print",  SYM_BUILTIN, TYPE_NULL, NULL, 0, true) &&
         scope_define(s.scope, "input",  SYM_BUILTIN, TYPE_STR, NULL, 0, false) &&
-        scope_define(s.scope, "putln",  SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
+        scope_define(s.scope, "putln",  SYM_BUILTIN, TYPE_NULL, NULL, 0, true) &&
         scope_define(s.scope, "join",   SYM_BUILTIN, TYPE_STR, NULL, 2, false) &&
         scope_define(s.scope, "secure_zero", SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
         scope_define(s.scope, "int_from_str",   SYM_BUILTIN, TYPE_BOOL, NULL, 2, false) &&
@@ -3248,6 +3307,7 @@ bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
                                        st->as.fn.param_count,
                                        st->as.fn.variadic,
                                        st->as.fn.external,
+                                       st->as.fn.is_unsafe ||
                                        stmt_contains_unsafe(st->as.fn.fn_body)))
             report(&s, st->start, st->end,
                    "out of memory while declaring function");

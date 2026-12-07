@@ -39,6 +39,8 @@ static tess_stmt *parse_statement(tess_parser *p);
 static tess_stmt *parse_statement_impl(tess_parser *p);
 static tess_stmt *parse_import(tess_parser *p);
 static tess_stmt *parse_fn(tess_parser *p, bool external);
+static bool token_is_word(const tess_parser *p, tess_token tok,
+                          const char *word);
 
 static bool fail_at(tess_parser *p, const char *message, size_t start,
                     size_t end) {
@@ -209,6 +211,13 @@ static char *copy_ident(tess_parser *p, tess_token tok) {
 static bool parse_int_token(tess_parser *p, tess_token tok, int64_t *out);
 
 static char *parse_type_name(tess_parser *p, const char *message) {
+    /* Leading stars are just the readable spelling of a pointer suffix:
+     * *i32 normalizes to i32*. */
+    size_t prefix_stars = 0;
+    while (p->cur.kind == TESS_TOK_STAR) {
+        prefix_stars++;
+        advance(p);
+    }
     bool is_volatile = p->cur.kind == TESS_TOK_KW_VOLATILE;
     if (is_volatile) advance(p);
     if (p->cur.kind != TESS_TOK_IDENT) {
@@ -218,10 +227,54 @@ static char *parse_type_name(tess_parser *p, const char *message) {
     char *base = copy_ident(p, p->cur);
     if (base == NULL) return NULL;
     advance(p);
+
+    /* array[T, N] is the readable spelling of a fixed-size array. It
+     * normalizes to the internal T[N] form, inserting the outer length before
+     * the dimensions the element type already carries. */
+    if (strcmp(base, "array") == 0 && p->cur.kind == TESS_TOK_LBRACKET) {
+        advance(p);
+        char *element = parse_type_name(p,
+                                        "expected an element type in array[...]");
+        if (element == NULL) return NULL;
+        if (!expect(p, TESS_TOK_COMMA,
+                    "`,` between the array element type and length"))
+            return NULL;
+        tess_token length_tok = p->cur;
+        if (length_tok.kind != TESS_TOK_INT) {
+            fail_at(p, "array[...] needs a constant length", p->cur.start,
+                    p->cur.end);
+            return NULL;
+        }
+        int64_t length = 0;
+        if (!parse_int_token(p, length_tok, &length)) return NULL;
+        if (length <= 0 || length > 2147483647LL) {
+            fail_at(p, "array length is out of range", length_tok.start,
+                    length_tok.end);
+            return NULL;
+        }
+        advance(p);
+        if (!expect(p, TESS_TOK_RBRACKET, "`]` after array type")) return NULL;
+        size_t elem_len = strlen(element);
+        char *merged = tess_arena_alloc(&p->program->arena, elem_len + 32);
+        if (merged == NULL) { fail_oom(p); return NULL; }
+        size_t cut = strcspn(element, "[");
+        memcpy(merged, element, cut);
+        int written = snprintf(merged + cut, elem_len + 32 - cut,
+                               "[%" PRId64 "]", length);
+        if (written <= 0) { fail_oom(p); return NULL; }
+        memcpy(merged + cut + (size_t)written, element + cut,
+               elem_len - cut + 1);
+        base = merged;
+    }
+
     size_t n = strlen(base), cap = n + 128;
     char *type = tess_arena_alloc(&p->program->arena, cap);
     if (type == NULL) { fail_oom(p); return NULL; }
     memcpy(type, base, n + 1);
+    for (size_t k = 0; k < prefix_stars; k++) {
+        if (n + 2 >= cap) return fail_oom(p), NULL;
+        type[n++] = '*'; type[n] = '\0';
+    }
     while (p->cur.kind == TESS_TOK_STAR) {
         if (n + 2 >= cap) return fail_oom(p), NULL;
         type[n++] = '*'; type[n] = '\0'; advance(p);
@@ -292,18 +345,27 @@ static int hex_value(unsigned char c) {
     return c - 'A' + 10;
 }
 
-static char *unescape_string(tess_parser *p, tess_token tok, size_t *out_len) {
-    size_t content = tok.end - tok.start - 2;
-    char *out = tess_arena_alloc(&p->program->arena, content + 1);
+static char *unescape_range(tess_parser *p, size_t start, size_t end,
+                            bool collapse_braces, size_t *out_len) {
+    char *out = tess_arena_alloc(&p->program->arena, end - start + 1);
     if (out == NULL) {
         fail_oom(p);
         return NULL;
     }
     size_t n = 0;
-    size_t i = tok.start + 1;
-    size_t end = tok.end - 1;
+    size_t i = start;
     while (i < end) {
         unsigned char c = (unsigned char)p->src[i++];
+        if (c == '{' && collapse_braces && i < end && p->src[i] == '{') {
+            out[n++] = '{';
+            i++;
+            continue;
+        }
+        if (c == '}' && collapse_braces && i < end && p->src[i] == '}') {
+            out[n++] = '}';
+            i++;
+            continue;
+        }
         if (c != '\\') {
             out[n++] = (char)c;
             continue;
@@ -340,6 +402,10 @@ static char *unescape_string(tess_parser *p, tess_token tok, size_t *out_len) {
     out[n] = '\0';
     *out_len = n;
     return out;
+}
+
+static char *unescape_string(tess_parser *p, tess_token tok, size_t *out_len) {
+    return unescape_range(p, tok.start + 1, tok.end - 1, false, out_len);
 }
 
 static bool parse_int_token(tess_parser *p, tess_token tok, int64_t *out) {
@@ -425,10 +491,256 @@ static tess_expr **parse_args(tess_parser *p, size_t *out_count,
     return args.items;
 }
 
+static tess_expr *fstring_concat(tess_parser *p, tess_expr *left,
+                                 tess_expr *right) {
+    if (left == NULL) return right;
+    if (right == NULL) return left;
+    tess_expr *bin = new_expr(p, TESS_EXPR_BINARY, left->start, right->end);
+    if (bin == NULL) return NULL;
+    bin->as.binary.op = TESS_BIN_ADD;
+    bin->as.binary.lhs = left;
+    bin->as.binary.rhs = right;
+    return bin;
+}
+
+static tess_expr *fstring_text_part(tess_parser *p, size_t start, size_t end) {
+    if (end <= start) return NULL;
+    size_t len = 0;
+    char *data = unescape_range(p, start, end, true, &len);
+    if (data == NULL) return NULL;
+    tess_expr *e = new_expr(p, TESS_EXPR_STRING, (uint32_t)start,
+                            (uint32_t)end);
+    if (e == NULL) return NULL;
+    e->as.string.data = data;
+    e->as.string.len = len;
+    return e;
+}
+
+static tess_expr *fstring_expr_part(tess_parser *p, tess_expr *inner) {
+    tess_expr *callee = new_expr(p, TESS_EXPR_IDENT, inner->start,
+                                inner->start);
+    if (callee == NULL) return NULL;
+    callee->as.ident = tess_arena_strndup(&p->program->arena, "str", 3);
+    if (callee->as.ident == NULL) {
+        fail_oom(p);
+        return NULL;
+    }
+    tess_expr **args = tess_arena_alloc(&p->program->arena, sizeof *args);
+    if (args == NULL) {
+        fail_oom(p);
+        return NULL;
+    }
+    args[0] = inner;
+    tess_expr *call = new_expr(p, TESS_EXPR_CALL, inner->start, inner->end);
+    if (call == NULL) return NULL;
+    call->as.call.callee = callee;
+    call->as.call.args = args;
+    call->as.call.arg_count = 1;
+    return call;
+}
+
+/* Parse one `{ ... }` interpolation body in place, on the original source so
+ * every node keeps absolute positions. The sub-parser is bounded by the
+ * closing brace, so it can never read past the f-string. */
+static tess_expr *parse_interpolation(tess_parser *p, size_t start,
+                                      size_t end) {
+    tess_parser sub = {0};
+    sub.src = p->src;
+    sub.len = end;
+    sub.path = p->path;
+    sub.program = p->program;
+    sub.cur.kind = TESS_TOK_EOF;
+    sub.next.kind = TESS_TOK_EOF;
+    tess_lexer_init(&sub.lx, p->src, end);
+    sub.lx.pos = start;
+    lex_into(&sub, &sub.cur);
+    if (!sub.failed) lex_into(&sub, &sub.next);
+    tess_expr *e = sub.failed ? NULL : parse_expr(&sub);
+    if (sub.failed) {
+        fail_at(p, sub.message, sub.err_start, sub.err_end);
+        return NULL;
+    }
+    if (e == NULL) {
+        fail_at(p, "invalid interpolation expression", start, end);
+        return NULL;
+    }
+    if (sub.cur.kind != TESS_TOK_EOF) {
+        fail_at(p, "unexpected token after interpolation expression",
+                sub.cur.start, sub.cur.end);
+        return NULL;
+    }
+    return e;
+}
+
+static tess_expr *parse_fstring(tess_parser *p, tess_token tok) {
+    size_t content_start = tok.start + 1;
+    size_t content_end = tok.end - 1;
+    tess_expr *result = NULL;
+    size_t text_start = content_start;
+    size_t i = content_start;
+    while (i < content_end) {
+        unsigned char c = (unsigned char)p->src[i];
+        if (c == '\\') {
+            i += 2;
+            continue;
+        }
+        if (c == '{' && i + 1 < content_end && p->src[i + 1] == '{') {
+            i += 2;
+            continue;
+        }
+        if (c == '}' && i + 1 < content_end && p->src[i + 1] == '}') {
+            i += 2;
+            continue;
+        }
+        if (c == '{') {
+            tess_expr *text = fstring_text_part(p, text_start, i);
+            if (p->failed) return NULL;
+            result = fstring_concat(p, result, text);
+            if (result == NULL && text != NULL) return NULL;
+            size_t expr_start = i + 1;
+            size_t j = expr_start;
+            int depth = 0;
+            bool in_string = false;
+            while (j < content_end) {
+                char d = p->src[j];
+                if (in_string) {
+                    if (d == '\\') { j += 2; continue; }
+                    if (d == '"') in_string = false;
+                    j++;
+                    continue;
+                }
+                if (d == '"') { in_string = true; j++; continue; }
+                if (d == '{') { depth++; j++; continue; }
+                if (d == '}') {
+                    if (depth == 0) break;
+                    depth--;
+                }
+                j++;
+            }
+            if (j >= content_end) {
+                fail_at(p, "unterminated `{` in interpolated string", i,
+                        content_end);
+                return NULL;
+            }
+            tess_expr *inner = parse_interpolation(p, expr_start, j);
+            if (inner == NULL) return NULL;
+            tess_expr *part = fstring_expr_part(p, inner);
+            if (part == NULL) return NULL;
+            result = fstring_concat(p, result, part);
+            if (result == NULL) return NULL;
+            i = j + 1;
+            text_start = i;
+            continue;
+        }
+        if (c == '}') {
+            fail_at(p, "unmatched `}` in interpolated string", i, i + 1);
+            return NULL;
+        }
+        i++;
+    }
+    tess_expr *tail = fstring_text_part(p, text_start, content_end);
+    if (p->failed) return NULL;
+    result = fstring_concat(p, result, tail);
+    if (result == NULL) {
+        result = new_expr(p, TESS_EXPR_STRING, (uint32_t)content_start,
+                          (uint32_t)content_start);
+        if (result == NULL) return NULL;
+        result->as.string.data = tess_arena_strndup(&p->program->arena, "", 0);
+        result->as.string.len = 0;
+    }
+    result->start = (uint32_t)tok.start;
+    result->end = (uint32_t)tok.end;
+    return result;
+}
+
 static tess_expr *parse_primary(tess_parser *p) {
     tess_token tok = p->cur;
     switch (tok.kind) {
+        case TESS_TOK_KW_MATCH: {
+            /* match lowers to a chain of ternaries on the existing AST:
+             *   match x { case 1 => a, else => b }
+             * becomes
+             *   x == 1 ? a : b
+             * so sema and codegen need no match-specific logic. */
+            uint32_t start = (uint32_t)tok.start;
+            advance(p);
+            tess_expr *scrutinee = parse_expr(p);
+            if (scrutinee == NULL) return NULL;
+            if (!expect(p, TESS_TOK_LBRACE, "`{` after the match value"))
+                return NULL;
+            tess_vec patterns = {0}, values = {0};
+            tess_expr *else_value = NULL;
+            bool seen_else = false;
+            while (p->cur.kind != TESS_TOK_RBRACE &&
+                   p->cur.kind != TESS_TOK_EOF) {
+                tess_expr *pattern = NULL;
+                if (p->cur.kind == TESS_TOK_KW_ELSE) {
+                    if (seen_else) {
+                        fail_at(p, "duplicate `else` arm", p->cur.start,
+                                p->cur.end);
+                        return NULL;
+                    }
+                    seen_else = true;
+                    advance(p);
+                } else {
+                    if (!token_is_word(p, p->cur, "case")) {
+                        fail_at(p, "expected `case` or `else` in match",
+                                p->cur.start, p->cur.end);
+                        return NULL;
+                    }
+                    advance(p);
+                    pattern = parse_expr(p);
+                    if (pattern == NULL) return NULL;
+                }
+                if (!expect(p, TESS_TOK_FATARROW,
+                            "`=>` after the match arm")) return NULL;
+                tess_expr *value = parse_expr(p);
+                if (value == NULL) return NULL;
+                if (seen_else) {
+                    else_value = value;
+                } else if (!vec_push(p, &patterns, sizeof pattern, &pattern) ||
+                           !vec_push(p, &values, sizeof value, &value)) {
+                    return NULL;
+                }
+                if (p->cur.kind == TESS_TOK_COMMA) advance(p);
+                else break;
+            }
+            uint32_t end = (uint32_t)p->cur.end;
+            if (!expect(p, TESS_TOK_RBRACE, "`}` after match arms"))
+                return NULL;
+            if (!seen_else) {
+                fail_at(p,
+                        "match needs an `else` arm until enums are supported",
+                        start, end);
+                return NULL;
+            }
+            tess_expr *result = else_value;
+            for (size_t i = patterns.count; i > 0; i--) {
+                tess_expr *cond =
+                    new_expr(p, TESS_EXPR_BINARY, start, end);
+                if (cond == NULL) return NULL;
+                cond->as.binary.op = TESS_BIN_EQ;
+                cond->as.binary.lhs = scrutinee;
+                cond->as.binary.rhs = ((tess_expr **)patterns.items)[i - 1];
+                tess_expr *tern =
+                    new_expr(p, TESS_EXPR_TERNARY, start, end);
+                if (tern == NULL) return NULL;
+                tern->as.ternary.cond = cond;
+                tern->as.ternary.then_expr =
+                    ((tess_expr **)values.items)[i - 1];
+                tern->as.ternary.else_expr = result;
+                result = tern;
+            }
+            return result;
+        }
         case TESS_TOK_IDENT: {
+            if (tok.end - tok.start == 1 && p->src[tok.start] == 'f' &&
+                p->next.kind == TESS_TOK_STRING && p->next.start == tok.end) {
+                tess_token str_tok = p->next;
+                advance(p); /* `f` */
+                advance(p); /* the string */
+                return parse_fstring(p, str_tok);
+            }
             advance(p);
             char *name = copy_ident(p, tok);
             if (name == NULL) {
@@ -440,7 +752,9 @@ static tess_expr *parse_primary(tess_parser *p) {
                 return NULL;
             }
             e->as.ident = name;
-            if (p->cur.kind == TESS_TOK_LBRACE) {
+            if (p->cur.kind == TESS_TOK_LBRACE &&
+                p->next.kind == TESS_TOK_IDENT &&
+                peek_kind_ahead(p, 1) == TESS_TOK_COLON) {
                 advance(p);
                 tess_vec names = {0}, values = {0};
                 while (p->cur.kind != TESS_TOK_RBRACE && p->cur.kind != TESS_TOK_EOF) {
@@ -855,10 +1169,159 @@ static tess_stmt *parse_block_body(tess_parser *p) {
     return block;
 }
 
-static tess_stmt *parse_statement_impl(tess_parser *p) {
-    if (p->cur.kind == TESS_TOK_KW_UNSAFE) {
+static bool token_is_word(const tess_parser *p, tess_token tok,
+                          const char *word) {
+    size_t n = strlen(word);
+    return tok.kind == TESS_TOK_IDENT && (size_t)(tok.end - tok.start) == n &&
+           memcmp(p->src + tok.start, word, n) == 0;
+}
+
+static tess_expr *synthetic_ident(tess_parser *p, const char *name,
+                                 uint32_t start, uint32_t end) {
+    tess_expr *e = new_expr(p, TESS_EXPR_IDENT, start, end);
+    if (e == NULL) return NULL;
+    e->as.ident = tess_arena_strndup(&p->program->arena, name, strlen(name));
+    if (e->as.ident == NULL) {
+        fail_oom(p);
+        return NULL;
+    }
+    return e;
+}
+
+static tess_expr *synthetic_int(tess_parser *p, int64_t value,
+                               uint32_t start, uint32_t end) {
+    tess_expr *e = new_expr(p, TESS_EXPR_INT, start, end);
+    if (e == NULL) return NULL;
+    e->as.int_value = value;
+    return e;
+}
+
+static tess_expr *synthetic_binary(tess_parser *p, tess_binary_op op,
+                                  tess_expr *lhs, tess_expr *rhs,
+                                  uint32_t start, uint32_t end) {
+    if (lhs == NULL || rhs == NULL) return NULL;
+    tess_expr *e = new_expr(p, TESS_EXPR_BINARY, start, end);
+    if (e == NULL) return NULL;
+    e->as.binary.op = op;
+    e->as.binary.lhs = lhs;
+    e->as.binary.rhs = rhs;
+    return e;
+}
+
+/* Parse `for name in ...`:
+ *   for i in a..b      -> C-style loop with an exclusive bound
+ *   for i in a..=b     -> inclusive bound
+ *   for x in items     -> foreach node (handled by sema and codegen)
+ * The upper bound of a range is bound to a temporary so it is evaluated
+ * exactly once. */
+static tess_stmt *parse_for_in(tess_parser *p, uint32_t start) {
+    if (p->cur.kind != TESS_TOK_IDENT) {
+        fail_at(p, "expected a loop variable after `for`", p->cur.start,
+                p->cur.end);
+        return NULL;
+    }
+    tess_token var_tok = p->cur;
+    char *var = copy_ident(p, var_tok);
+    if (var == NULL) return NULL;
+    advance(p);
+    if (!token_is_word(p, p->cur, "in")) {
+        fail_at(p, "expected `in` after the loop variable", p->cur.start,
+                p->cur.end);
+        return NULL;
+    }
+    advance(p);
+
+    tess_expr *first = parse_expr(p);
+    if (first == NULL) return NULL;
+
+    if (p->cur.kind == TESS_TOK_DOTDOT || p->cur.kind == TESS_TOK_DOTDOTEQ) {
+        bool inclusive = p->cur.kind == TESS_TOK_DOTDOTEQ;
+        advance(p);
+        tess_expr *last = parse_expr(p);
+        if (last == NULL) return NULL;
+        tess_stmt *body = parse_statement(p);
+        if (body == NULL) return NULL;
+
+        char end_name[64];
+        snprintf(end_name, sizeof end_name, "__for_end_%u", start);
+
+        tess_stmt *end_decl = new_stmt(p, TESS_STMT_ASSIGN, start, last->end);
+        if (end_decl == NULL) return NULL;
+        end_decl->as.assign.target =
+            synthetic_ident(p, end_name, start, start);
+        end_decl->as.assign.value = last;
+        end_decl->as.assign.declaration = true;
+        if (end_decl->as.assign.target == NULL) return NULL;
+
+        tess_stmt *init = new_stmt(p, TESS_STMT_ASSIGN, var_tok.start,
+                                   first->end);
+        if (init == NULL) return NULL;
+        init->as.assign.target =
+            synthetic_ident(p, var, var_tok.start, var_tok.end);
+        init->as.assign.value = first;
+        init->as.assign.declaration = true;
+        if (init->as.assign.target == NULL) return NULL;
+
+        tess_expr *cond = synthetic_binary(
+            p, inclusive ? TESS_BIN_LE : TESS_BIN_LT,
+            synthetic_ident(p, var, var_tok.start, var_tok.end),
+            synthetic_ident(p, end_name, last->start, last->end),
+            var_tok.start, last->end);
+        if (cond == NULL) return NULL;
+
+        tess_expr *step = new_expr(p, TESS_EXPR_ASSIGN, var_tok.start,
+                                   last->end);
+        if (step == NULL) return NULL;
+        step->as.assign.target =
+            synthetic_ident(p, var, var_tok.start, var_tok.end);
+        step->as.assign.value = synthetic_binary(
+            p, TESS_BIN_ADD,
+            synthetic_ident(p, var, var_tok.start, var_tok.end),
+            synthetic_int(p, 1, var_tok.start, var_tok.end),
+            var_tok.start, var_tok.end);
+        if (step->as.assign.target == NULL ||
+            step->as.assign.value == NULL) return NULL;
+
+        tess_stmt *loop = new_stmt(p, TESS_STMT_FOR, start, body->end);
+        if (loop == NULL) return NULL;
+        loop->as.for_stmt.init = init;
+        loop->as.for_stmt.condition = cond;
+        loop->as.for_stmt.step = step;
+        loop->as.for_stmt.body = body;
+
+        tess_vec items = {0};
+        if (!vec_push(p, &items, sizeof end_decl, &end_decl) ||
+            !vec_push(p, &items, sizeof loop, &loop)) return NULL;
+        tess_stmt *block = new_stmt(p, TESS_STMT_BLOCK, start, body->end);
+        if (block == NULL) return NULL;
+        block->as.block.items = items.items;
+        block->as.block.count = items.count;
+        return block;
+    }
+
+    tess_stmt *body = parse_statement(p);
+    if (body == NULL) return NULL;
+    tess_stmt *loop = new_stmt(p, TESS_STMT_FOR, start, body->end);
+    if (loop == NULL) return NULL;
+    loop->as.for_stmt.init = NULL;
+    loop->as.for_stmt.condition = NULL;
+    loop->as.for_stmt.step = NULL;
+    loop->as.for_stmt.body = body;
+    loop->as.for_stmt.foreach = true;
+    loop->as.for_stmt.foreach_var = var;
+    loop->as.for_stmt.iterable = first;
+    return loop;
+}
+
+static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == TESS_TOK_KW_UNSAFE) {
         uint32_t start = (uint32_t)p->cur.start;
         advance(p);
+        if (p->cur.kind == TESS_TOK_KW_FN) {
+            tess_stmt *fn_stmt = parse_fn(p, false);
+            if (fn_stmt != NULL && fn_stmt->kind == TESS_STMT_FN)
+                fn_stmt->as.fn.is_unsafe = true;
+            return fn_stmt;
+        }
         tess_stmt *body = parse_block_body(p);
         if (body == NULL) return NULL;
         tess_stmt *stmt = new_stmt(p, TESS_STMT_UNSAFE, start, body->end);
@@ -1002,6 +1465,9 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {
     if (p->cur.kind == TESS_TOK_KW_FOR) {
         uint32_t start = (uint32_t)p->cur.start;
         advance(p);
+        if (p->cur.kind != TESS_TOK_LPAREN) {
+            return parse_for_in(p, start);
+        }
         if (!expect(p, TESS_TOK_LPAREN, "`(` after `for`")) return NULL;
 
         /* The initializer reuses normal declaration/assignment syntax and
@@ -1632,7 +2098,7 @@ tess_program *tess_parse(const char *src, size_t len, const char *path) {
             stmt = parse_fn(&p, true);
         } else if (p.cur.kind == TESS_TOK_KW_CLASS) {
             stmt = parse_class(&p);
-        } else if (p.cur.kind == TESS_TOK_KW_STRUCT || p.cur.kind == TESS_TOK_KW_UNION) {
+        } else if (p.cur.kind == TESS_TOK_KW_STRUCT || p.cur.kind == TESS_TOK_KW_UNION || p.cur.kind == TESS_TOK_KW_RECORD) {
             stmt = parse_record(&p);
         } else {
             bool is_class = p.cur.kind == TESS_TOK_IDENT &&

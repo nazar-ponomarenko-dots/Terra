@@ -1,5 +1,5 @@
 /* --safe must bounds-check slices stored in class fields. */
-Holder {
+class Holder {
     data: slice[int];
 }
 
