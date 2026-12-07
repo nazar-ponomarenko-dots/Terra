@@ -339,7 +339,7 @@ bool engine_build_file(FILE *input_file, const char *input_path,
     }
 
     if (!tess_sema_check_mode(program, buffer, file_size, input_path,
-                              opts.safe)) {
+                              opts.safe, opts.verify)) {
         tess_program_free(program);
         cleanup_buffer(buffer);
         return false;

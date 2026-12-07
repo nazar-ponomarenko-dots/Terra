@@ -40,7 +40,7 @@
 bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
                       const char *path);
 bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
-                          const char *path, bool safe_mode);
+                          const char *path, bool safe_mode, bool verify_mode);
 
 /* Get inferred type name for an expression (for diagnostics) */
 const char* tess_sema_type_name(tess_expr_kind kind, const char *class_name);

@@ -13,6 +13,7 @@ typedef struct {
     const char *target_triple; /* optional cross-compilation target */
     bool freestanding;
     bool safe;       /* runtime-checked arithmetic and indexing */
+    bool verify;     /* static interval analysis diagnostics */
 } terra_build_options;
 
 bool engine_build_file(FILE *input_file, const char *input_path,

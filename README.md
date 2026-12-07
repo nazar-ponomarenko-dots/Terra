@@ -182,6 +182,7 @@ rm -rf bin/ build/
 | | `--target <triple>` | Cross-compile with the selected C compiler (needs a sysroot) |
 | | `--freestanding` | Emit a freestanding relocatable object (`.o`) |
 | | `--safe` | Check integer arithmetic and known sequence bounds; raw pointers, C FFI, and `asm` remain unchecked |
+| | `--verify` | Run the static interval analysis and report operations that can only fail (out-of-bounds index, division by zero, shift count) |
 | `-q` | `--quiet` | Suppress progress messages |
 | | `--` | Treat all following arguments as paths |
 

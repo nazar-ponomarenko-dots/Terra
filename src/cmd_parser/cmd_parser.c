@@ -15,7 +15,7 @@ static void set_error(cmd_data *data) {
 static const char *const known_options[] = {
     "-h", "--help", "-v", "--version", "-c", "--check", "--stdout",
     "--compile", "--freestanding", "-b", "--build", "-o", "--output",
-    "--cc", "--target", "--quiet", "--", NULL
+    "--cc", "--target", "--quiet", "--verify", "--", NULL
 };
 
 /* Consume the value of an option given in the separated form. Values
@@ -70,6 +70,7 @@ cmd_data parse_cmd(int argc, char* argv[]) {
     data.compile = false;
     data.freestanding = false;
     data.safe = false;
+    data.verify = false;
     data.quiet = false;
 
     if (argc <= 1) {
@@ -127,6 +128,10 @@ cmd_data parse_cmd(int argc, char* argv[]) {
             }
             if (strcmp(arg, "--safe") == 0) {
                 data.safe = true;
+                continue;
+            }
+            if (strcmp(arg, "--verify") == 0) {
+                data.verify = true;
                 continue;
             }
             if (strcmp(arg, "-b") == 0 || strcmp(arg, "--build") == 0) {
@@ -233,7 +238,7 @@ cmd_data parse_cmd(int argc, char* argv[]) {
         data.action = BUILD_FILE;
     } else if (data.check_only || data.output != NULL || data.to_stdout ||
                data.compile || data.c_compiler != NULL || data.target_triple != NULL ||
-               data.freestanding || data.safe) {
+               data.freestanding || data.safe || data.verify) {
         ERRLN(ERR_BUILD_FILE_NOT_SPECIFIED);
         set_error(&data);
     } else {

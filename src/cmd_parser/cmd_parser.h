@@ -20,6 +20,7 @@ typedef struct {
     bool compile;     /* --compile: compile generated C into an executable */
     bool freestanding;
     bool safe;        /* --safe: runtime-checked arithmetic and indexing */
+    bool verify;      /* --verify: static interval analysis diagnostics  */
     bool quiet;       /* -q/--quiet: suppress progress messages          */
 } cmd_data;
 

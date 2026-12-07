@@ -110,6 +110,8 @@ COLOR_BRIGHT_WHITE "Available options" COLOR_RESET "\n"\
 "    --freestanding       Emit a freestanding relocatable object (.o)\n"\
 "    --safe               Check integer arithmetic and known sequence bounds\n"\
 "                        Put raw pointers, C FFI and asm inside unsafe blocks\n"\
+"    --verify             Run the static interval analysis and report\n"\
+"                        operations that can only fail (bounds, div by zero)\n"\
 "-q, --quiet             Suppress progress messages\n"\
 "    --                  Treat every following argument as a path\n\n"\
 \

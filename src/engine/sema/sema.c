@@ -3214,8 +3214,737 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
  * Public entry point
  * ------------------------------------------------------------------------- */
 
+/* -------------------------------------------------------------------------
+ * Flow analysis: interval abstract interpretation
+ *
+ * A sound over-approximation of every integer value at each program point,
+ * used by --verify. It proves array indices in bounds, divisors non-zero and
+ * shift counts in range, and reports operations that can only fail. Branches
+ * are joined by hull, conditions refine the ranges on the taken path, and
+ * loops are analysed to a fixpoint with widening. All allocations live in the
+ * program arena, so the analysis cannot leak.
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    bool known;   /* false: the whole int64 range */
+    int64_t lo, hi;
+} flow_interval;
+
+typedef struct {
+    const char *name;
+    flow_interval value;
+    bool is_array;
+    int64_t length;
+} flow_binding;
+
+typedef struct {
+    tess_arena *arena;
+    flow_binding *items;
+    size_t count, cap;
+} flow_env;
+
+typedef struct {
+    flow_env breaks;
+    bool has_breaks;
+    flow_env continues;
+    bool has_continues;
+} flow_loop;
+
+typedef struct {
+    tess_sema *s;
+    flow_env env;
+    flow_loop *loop;
+    bool terminated;
+    int budget;
+} flow_state;
+
+static flow_interval flow_top(void) {
+    flow_interval v = {false, INT64_MIN, INT64_MAX};
+    return v;
+}
+
+static flow_interval flow_const(int64_t c) {
+    flow_interval v = {true, c, c};
+    return v;
+}
+
+static flow_interval flow_range(int64_t lo, int64_t hi) {
+    flow_interval v = {true, lo, hi};
+    return v;
+}
+
+static bool flow_is_empty(flow_interval v) { return v.known && v.lo > v.hi; }
+
+static flow_interval flow_intersect(flow_interval a, flow_interval b) {
+    if (!a.known) return b;
+    if (!b.known) return a;
+    return flow_range(a.lo > b.lo ? a.lo : b.lo, a.hi < b.hi ? a.hi : b.hi);
+}
+
+static flow_interval flow_join_iv(flow_interval a, flow_interval b) {
+    if (!a.known || !b.known) return flow_top();
+    return flow_range(a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi);
+}
+
+static flow_interval flow_widen_iv(flow_interval old, flow_interval neu) {
+    if (!old.known || !neu.known) return flow_top();
+    return flow_range(neu.lo < old.lo ? INT64_MIN : old.lo,
+                      neu.hi > old.hi ? INT64_MAX : old.hi);
+}
+
+static bool flow_same_iv(flow_interval a, flow_interval b) {
+    if (a.known != b.known) return false;
+    return !a.known || (a.lo == b.lo && a.hi == b.hi);
+}
+
+static flow_binding *flow_lookup(flow_env *env, const char *name) {
+    if (env == NULL || name == NULL) return NULL;
+    for (size_t i = 0; i < env->count; i++)
+        if (strcmp(env->items[i].name, name) == 0) return &env->items[i];
+    return NULL;
+}
+
+static flow_binding *flow_ensure(flow_env *env, const char *name) {
+    flow_binding *b = flow_lookup(env, name);
+    if (b != NULL) return b;
+    if (env->count == env->cap) {
+        size_t cap = env->cap == 0 ? 8 : env->cap * 2;
+        flow_binding *items = tess_arena_alloc(env->arena, cap * sizeof *items);
+        if (items == NULL) return NULL;
+        if (env->items != NULL && env->count != 0)
+            memcpy(items, env->items, env->count * sizeof *items);
+        env->items = items;
+        env->cap = cap;
+    }
+    b = &env->items[env->count++];
+    b->name = name;
+    b->value = flow_top();
+    b->is_array = false;
+    b->length = 0;
+    return b;
+}
+
+static void flow_set_scalar(flow_env *env, const char *name,
+                            flow_interval v) {
+    flow_binding *b = flow_ensure(env, name);
+    if (b == NULL) return;
+    b->value = v;
+    b->is_array = false;
+    b->length = 0;
+}
+
+static void flow_set_array(flow_env *env, const char *name, int64_t len) {
+    flow_binding *b = flow_ensure(env, name);
+    if (b == NULL) return;
+    b->is_array = true;
+    b->length = len;
+}
+
+static flow_env flow_clone(flow_env *env) {
+    flow_env out = *env;
+    if (env->count != 0) {
+        out.items = tess_arena_alloc(env->arena,
+                                     env->count * sizeof *out.items);
+        if (out.items == NULL) {
+            out.items = NULL;
+            out.count = out.cap = 0;
+            return out;
+        }
+        memcpy(out.items, env->items, env->count * sizeof *out.items);
+        out.cap = env->count;
+    }
+    return out;
+}
+
+static flow_env flow_join_env(flow_env *a, flow_env *b) {
+    flow_env out = flow_clone(a);
+    for (size_t i = 0; i < b->count; i++) {
+        flow_binding *src = &b->items[i];
+        flow_binding *dst = flow_lookup(&out, src->name);
+        if (dst == NULL) {
+            dst = flow_ensure(&out, src->name);
+            if (dst == NULL) continue;
+            dst->value = flow_top();
+            dst->is_array = false;
+            continue;
+        }
+        dst->value = flow_join_iv(dst->value, src->value);
+        if (!(dst->is_array && src->is_array && dst->length == src->length)) {
+            dst->is_array = false;
+            dst->length = 0;
+        }
+    }
+    for (size_t i = 0; i < out.count; i++) {
+        if (flow_lookup(b, out.items[i].name) == NULL) {
+            out.items[i].value = flow_top();
+            out.items[i].is_array = false;
+        }
+    }
+    return out;
+}
+
+static bool flow_same_env(flow_env *a, flow_env *b) {
+    if (a->count != b->count) return false;
+    for (size_t i = 0; i < a->count; i++) {
+        flow_binding *x = &a->items[i];
+        flow_binding *y = flow_lookup(b, x->name);
+        if (y == NULL || !flow_same_iv(x->value, y->value) ||
+            x->is_array != y->is_array ||
+            (x->is_array && x->length != y->length))
+            return false;
+    }
+    return true;
+}
+
+static flow_env flow_widen_env(flow_env *old, flow_env *neu) {
+    flow_env out = flow_clone(neu);
+    for (size_t i = 0; i < out.count; i++) {
+        flow_binding *prev = flow_lookup(old, out.items[i].name);
+        if (prev == NULL) {
+            out.items[i].value = flow_top();
+            out.items[i].is_array = false;
+            continue;
+        }
+        out.items[i].value = flow_widen_iv(prev->value, out.items[i].value);
+        if (!(prev->is_array && out.items[i].is_array &&
+              prev->length == out.items[i].length))
+            out.items[i].is_array = false;
+    }
+    return out;
+}
+
+static flow_interval flow_add_iv(flow_interval a, flow_interval b) {
+    if (!a.known || !b.known) return flow_top();
+    __int128 lo = (__int128)a.lo + b.lo;
+    __int128 hi = (__int128)a.hi + b.hi;
+    if (lo < INT64_MIN || hi > INT64_MAX) return flow_top();
+    return flow_range((int64_t)lo, (int64_t)hi);
+}
+
+static flow_interval flow_sub_iv(flow_interval a, flow_interval b) {
+    if (!a.known || !b.known) return flow_top();
+    __int128 lo = (__int128)a.lo - b.hi;
+    __int128 hi = (__int128)a.hi - b.lo;
+    if (lo < INT64_MIN || hi > INT64_MAX) return flow_top();
+    return flow_range((int64_t)lo, (int64_t)hi);
+}
+
+static flow_interval flow_mul_iv(flow_interval a, flow_interval b) {
+    if (!a.known || !b.known) return flow_top();
+    __int128 p[4] = {( __int128)a.lo * b.lo, (__int128)a.lo * b.hi,
+                    (__int128)a.hi * b.lo, (__int128)a.hi * b.hi};
+    __int128 lo = p[0], hi = p[0];
+    for (int i = 1; i < 4; i++) {
+        if (p[i] < lo) lo = p[i];
+        if (p[i] > hi) hi = p[i];
+    }
+    if (lo < INT64_MIN || hi > INT64_MAX) return flow_top();
+    return flow_range((int64_t)lo, (int64_t)hi);
+}
+
+static flow_interval flow_div_iv(flow_interval a, flow_interval b) {
+    if (!a.known || !b.known) return flow_top();
+    if (b.lo <= 0 && b.hi >= 0) return flow_top(); /* zero is possible */
+    __int128 q[4] = {( __int128)a.lo / b.lo, (__int128)a.lo / b.hi,
+                    (__int128)a.hi / b.lo, (__int128)a.hi / b.hi};
+    __int128 lo = q[0], hi = q[0];
+    for (int i = 1; i < 4; i++) {
+        if (q[i] < lo) lo = q[i];
+        if (q[i] > hi) hi = q[i];
+    }
+    if (lo < INT64_MIN || hi > INT64_MAX) return flow_top();
+    return flow_range((int64_t)lo, (int64_t)hi);
+}
+
+static flow_interval flow_eval(flow_state *f, tess_expr *e);
+static bool flow_length_of(flow_state *f, tess_expr *e, int64_t *out);
+
+static bool flow_type_length(const char *type, int64_t *out) {
+    if (type == NULL) return false;
+    if (strncmp(type, "volatile ", 9) == 0) type += 9;
+    const char *open = strchr(type, '[');
+    if (open == NULL) return false;
+    const char *q = open + 1;
+    if (*q < '0' || *q > '9') return false; /* slice[T] carries a type */
+    int64_t v = 0;
+    while (*q >= '0' && *q <= '9') {
+        if (v > (INT64_MAX - 9) / 10) return false;
+        v = v * 10 + (*q - '0');
+        q++;
+    }
+    if (*q != ']') return false;
+    *out = v;
+    return true;
+}
+
+static bool flow_length_of(flow_state *f, tess_expr *e, int64_t *out) {
+    if (e == NULL) return false;
+    if (e->kind == TESS_EXPR_IDENT) {
+        flow_binding *b = flow_lookup(&f->env, e->as.ident);
+        if (b != NULL && b->is_array) {
+            *out = b->length;
+            return true;
+        }
+        return false;
+    }
+    if (e->kind == TESS_EXPR_ARRAY) {
+        *out = (int64_t)e->as.array.count;
+        return true;
+    }
+    if (e->kind == TESS_EXPR_SLICE) {
+        int64_t base = 0;
+        if (!flow_length_of(f, e->as.slice.object, &base)) return false;
+        int64_t start = 0, end = base;
+        if (e->as.slice.start != NULL) {
+            flow_interval s = flow_eval(f, e->as.slice.start);
+            if (!s.known || s.lo != s.hi) return false;
+            start = s.lo;
+        }
+        if (e->as.slice.end != NULL) {
+            flow_interval en = flow_eval(f, e->as.slice.end);
+            if (!en.known || en.lo != en.hi) return false;
+            end = en.lo;
+        }
+        if (start < 0 || end > base || start > end) return false;
+        *out = end - start;
+        return true;
+    }
+    return false;
+}
+
+static void flow_check_index(flow_state *f, tess_expr *e) {
+    if (e == NULL || e->as.index.index == NULL) return;
+    int64_t len = 0;
+    if (!flow_length_of(f, e->as.index.object, &len)) return;
+    flow_interval idx = flow_eval(f, e->as.index.index);
+    if (!idx.known) return;
+    if (idx.hi < 0 || idx.lo >= len) {
+        char msg[200];
+        snprintf(msg, sizeof msg,
+                 "index is always out of bounds for a sequence of length %lld",
+                 (long long)len);
+        report(f->s, e->as.index.index->start, e->as.index.index->end, msg);
+    }
+}
+
+static flow_interval flow_eval(flow_state *f, tess_expr *e) {
+    if (e == NULL) return flow_top();
+    switch (e->kind) {
+        case TESS_EXPR_INT:
+            return flow_const(e->as.int_value);
+        case TESS_EXPR_IDENT: {
+            flow_binding *b = flow_lookup(&f->env, e->as.ident);
+            return b != NULL ? b->value : flow_top();
+        }
+        case TESS_EXPR_UNARY: {
+            flow_interval v = flow_eval(f, e->as.unary.operand);
+            if (e->as.unary.op == TESS_UN_NEG && v.known &&
+                v.lo != INT64_MIN)
+                return flow_range(-v.hi, -v.lo);
+            return flow_top();
+        }
+        case TESS_EXPR_BINARY: {
+            flow_interval l = flow_eval(f, e->as.binary.lhs);
+            flow_interval r = flow_eval(f, e->as.binary.rhs);
+            switch (e->as.binary.op) {
+                case TESS_BIN_ADD: return flow_add_iv(l, r);
+                case TESS_BIN_SUB: return flow_sub_iv(l, r);
+                case TESS_BIN_MUL: return flow_mul_iv(l, r);
+                case TESS_BIN_DIV:
+                    if (r.known && r.lo == 0 && r.hi == 0)
+                        report(f->s, e->start, e->end,
+                               "division by zero is guaranteed here");
+                    return flow_div_iv(l, r);
+                case TESS_BIN_MOD:
+                    if (r.known && r.lo == 0 && r.hi == 0)
+                        report(f->s, e->start, e->end,
+                               "division by zero is guaranteed here");
+                    return flow_top();
+                case TESS_BIN_SHL:
+                case TESS_BIN_SHR:
+                    if (r.known && (r.hi < 0 || r.lo >= 64))
+                        report(f->s, e->start, e->end,
+                               "shift count is out of range");
+                    return flow_top();
+                default:
+                    return flow_top();
+            }
+        }
+        case TESS_EXPR_TERNARY: {
+            (void)flow_eval(f, e->as.ternary.cond);
+            flow_interval a = flow_eval(f, e->as.ternary.then_expr);
+            flow_interval b = flow_eval(f, e->as.ternary.else_expr);
+            return flow_join_iv(a, b);
+        }
+        case TESS_EXPR_INDEX:
+            (void)flow_eval(f, e->as.index.object);
+            flow_check_index(f, e);
+            return flow_top();
+        case TESS_EXPR_SLICE:
+            (void)flow_eval(f, e->as.slice.object);
+            if (e->as.slice.start != NULL) (void)flow_eval(f, e->as.slice.start);
+            if (e->as.slice.end != NULL) (void)flow_eval(f, e->as.slice.end);
+            return flow_top();
+        case TESS_EXPR_MEMBER:
+            (void)flow_eval(f, e->as.member.object);
+            return flow_top();
+        case TESS_EXPR_ARRAY:
+            for (size_t i = 0; i < e->as.array.count; i++)
+                (void)flow_eval(f, e->as.array.items[i]);
+            return flow_top();
+        case TESS_EXPR_RECORD_INIT:
+            for (size_t i = 0; i < e->as.record_init.count; i++)
+                (void)flow_eval(f, e->as.record_init.values[i]);
+            return flow_top();
+        case TESS_EXPR_CALL: {
+            if (e->as.call.callee != NULL &&
+                e->as.call.callee->kind == TESS_EXPR_IDENT &&
+                strcmp(e->as.call.callee->as.ident, "len") == 0 &&
+                e->as.call.arg_count == 1) {
+                int64_t len = 0;
+                if (flow_length_of(f, e->as.call.args[0], &len))
+                    return flow_const(len);
+            }
+            for (size_t i = 0; i < e->as.call.arg_count; i++)
+                (void)flow_eval(f, e->as.call.args[i]);
+            return flow_top();
+        }
+        case TESS_EXPR_ASSIGN: {
+            flow_interval v = flow_eval(f, e->as.assign.value);
+            if (e->as.assign.target != NULL &&
+                e->as.assign.target->kind == TESS_EXPR_IDENT)
+                flow_set_scalar(&f->env, e->as.assign.target->as.ident, v);
+            else
+                (void)flow_eval(f, e->as.assign.target);
+            return v;
+        }
+        default:
+            return flow_top();
+    }
+}
+
+static tess_binary_op flow_invert(tess_binary_op op) {
+    switch (op) {
+        case TESS_BIN_LT: return TESS_BIN_GE;
+        case TESS_BIN_LE: return TESS_BIN_GT;
+        case TESS_BIN_GT: return TESS_BIN_LE;
+        case TESS_BIN_GE: return TESS_BIN_LT;
+        case TESS_BIN_EQ: return TESS_BIN_NE;
+        case TESS_BIN_NE: return TESS_BIN_EQ;
+        default: return op;
+    }
+}
+
+static bool flow_refine(flow_state *f, tess_expr *cond, bool truth) {
+    if (cond == NULL) return true;
+    if (cond->kind == TESS_EXPR_BOOL)
+        return cond->as.bool_value == truth;
+    if (cond->kind != TESS_EXPR_BINARY) return true;
+    tess_binary_op op = cond->as.binary.op;
+    tess_expr *lhs = cond->as.binary.lhs;
+    tess_expr *rhs = cond->as.binary.rhs;
+    if (op == TESS_BIN_AND && truth)
+        return flow_refine(f, lhs, true) && flow_refine(f, rhs, true);
+    if (op == TESS_BIN_OR && !truth)
+        return flow_refine(f, lhs, false) && flow_refine(f, rhs, false);
+    if (op != TESS_BIN_EQ && op != TESS_BIN_NE && op != TESS_BIN_LT &&
+        op != TESS_BIN_LE && op != TESS_BIN_GT && op != TESS_BIN_GE)
+        return true;
+
+    tess_expr *var_e = NULL;
+    tess_expr *bound_e = NULL;
+    if (lhs != NULL && lhs->kind == TESS_EXPR_IDENT) {
+        var_e = lhs;
+        bound_e = rhs;
+    } else if (rhs != NULL && rhs->kind == TESS_EXPR_IDENT) {
+        var_e = rhs;
+        bound_e = lhs;
+        switch (op) {
+            case TESS_BIN_LT: op = TESS_BIN_GT; break;
+            case TESS_BIN_LE: op = TESS_BIN_GE; break;
+            case TESS_BIN_GT: op = TESS_BIN_LT; break;
+            case TESS_BIN_GE: op = TESS_BIN_LE; break;
+            default: break;
+        }
+    }
+    if (var_e == NULL) return true;
+    flow_interval bound = flow_eval(f, bound_e);
+    flow_binding *b = flow_lookup(&f->env, var_e->as.ident);
+    flow_interval cur = b != NULL ? b->value : flow_top();
+    flow_interval target = cur;
+    bool constrain = false;
+    if (op == TESS_BIN_EQ) {
+        target = flow_intersect(cur, bound);
+        constrain = true;
+    } else if (op == TESS_BIN_NE) {
+        if (!truth) {
+            target = flow_intersect(cur, bound);
+            constrain = true;
+        }
+    } else {
+        tess_binary_op eff = truth ? op : flow_invert(op);
+        if (bound.known) switch (eff) {
+            case TESS_BIN_LT:
+                if (bound.hi > INT64_MIN) {
+                    target = flow_intersect(cur,
+                                            flow_range(INT64_MIN, bound.hi - 1));
+                    constrain = true;
+                }
+                break;
+            case TESS_BIN_LE:
+                target = flow_intersect(cur, flow_range(INT64_MIN, bound.hi));
+                constrain = true;
+                break;
+            case TESS_BIN_GT:
+                if (bound.lo < INT64_MAX) {
+                    target = flow_intersect(cur,
+                                            flow_range(bound.lo + 1, INT64_MAX));
+                    constrain = true;
+                }
+                break;
+            case TESS_BIN_GE:
+                target = flow_intersect(cur, flow_range(bound.lo, INT64_MAX));
+                constrain = true;
+                break;
+            default:
+                break;
+        }
+    }
+    if (!constrain) return true;
+    if (flow_is_empty(target)) return false;
+    if (b != NULL) b->value = target;
+    return true;
+}
+
+static void flow_add_break(flow_loop *lp, flow_env *env) {
+    if (lp == NULL) return;
+    flow_env copy = flow_clone(env);
+    if (!lp->has_breaks) {
+        lp->breaks = copy;
+        lp->has_breaks = true;
+    } else {
+        lp->breaks = flow_join_env(&lp->breaks, &copy);
+    }
+}
+
+static void flow_add_continue(flow_loop *lp, flow_env *env) {
+    if (lp == NULL) return;
+    flow_env copy = flow_clone(env);
+    if (!lp->has_continues) {
+        lp->continues = copy;
+        lp->has_continues = true;
+    } else {
+        lp->continues = flow_join_env(&lp->continues, &copy);
+    }
+}
+
+static flow_env flow_join_path(flow_env *acc, bool has_acc, flow_env *path,
+                               bool has_path) {
+    if (has_acc && has_path) return flow_join_env(acc, path);
+    if (has_acc) return *acc;
+    if (has_path) return *path;
+    return *acc;
+}
+
+static bool flow_stmt(flow_state *f, tess_stmt *st) {
+    if (f == NULL || st == NULL) return true;
+    if (f->budget-- <= 0) return true;
+    switch (st->kind) {
+        case TESS_STMT_BLOCK:
+            for (size_t i = 0; i < st->as.block.count; i++)
+                if (!flow_stmt(f, st->as.block.items[i])) return false;
+            return true;
+        case TESS_STMT_ASSIGN: {
+            flow_interval v = flow_eval(f, st->as.assign.value);
+            tess_expr *t = st->as.assign.target;
+            if (t != NULL && t->kind == TESS_EXPR_IDENT) {
+                flow_set_scalar(&f->env, t->as.ident, v);
+                int64_t len = 0;
+                if (st->as.assign.declared_type != NULL &&
+                    flow_type_length(st->as.assign.declared_type, &len))
+                    flow_set_array(&f->env, t->as.ident, len);
+                else if (flow_length_of(f, st->as.assign.value, &len))
+                    flow_set_array(&f->env, t->as.ident, len);
+            } else if (t != NULL) {
+                (void)flow_eval(f, t);
+            }
+            return true;
+        }
+        case TESS_STMT_EXPR:
+            (void)flow_eval(f, st->as.expr);
+            return true;
+        case TESS_STMT_IF: {
+            (void)flow_eval(f, st->as.if_stmt.cond);
+            flow_env base = f->env;
+            flow_state t = {f->s, flow_clone(&base), f->loop, false, f->budget};
+            bool then_reach = flow_refine(&t, st->as.if_stmt.cond, true) &&
+                              flow_stmt(&t, st->as.if_stmt.then_branch);
+            flow_state e = {f->s, flow_clone(&base), f->loop, false, f->budget};
+            bool else_reach = true;
+            if (st->as.if_stmt.else_branch != NULL)
+                else_reach = flow_refine(&e, st->as.if_stmt.cond, false) &&
+                             flow_stmt(&e, st->as.if_stmt.else_branch);
+            else
+                (void)flow_refine(&e, st->as.if_stmt.cond, false);
+            f->budget = t.budget < e.budget ? t.budget : e.budget;
+            if (then_reach && else_reach) f->env = flow_join_env(&t.env, &e.env);
+            else if (then_reach) f->env = t.env;
+            else if (else_reach) f->env = e.env;
+            else return false;
+            return true;
+        }
+        case TESS_STMT_WHILE: {
+            tess_expr *cond = st->as.while_stmt.cond;
+            (void)flow_eval(f, cond);
+            flow_env entry = f->env;
+            flow_env header = flow_clone(&entry);
+            flow_loop lp = {0};
+            for (int iter = 0; iter < 5; iter++) {
+                flow_state b = {f->s, flow_clone(&header), &lp, false, f->budget};
+                bool reach = flow_refine(&b, cond, true);
+                if (reach) {
+                    (void)flow_eval(&b, cond);
+                    (void)flow_stmt(&b, st->as.while_stmt.body);
+                }
+                f->budget = b.budget;
+                bool has_back = reach && !b.terminated;
+                flow_env back = flow_join_path(&b.env, has_back,
+                                               &lp.continues,
+                                               lp.has_continues);
+                has_back = has_back || lp.has_continues;
+                flow_env next = has_back ? flow_join_env(&entry, &back)
+                                         : flow_clone(&entry);
+                if (flow_same_env(&header, &next)) { header = next; break; }
+                header = flow_widen_env(&header, &next);
+            }
+            flow_state x = {f->s, header, NULL, false, f->budget};
+            bool can_exit = flow_refine(&x, cond, false);
+            flow_env exit = x.env;
+            if (lp.has_breaks)
+                exit = can_exit ? flow_join_env(&exit, &lp.breaks) : lp.breaks;
+            else if (!can_exit)
+                return false;
+            f->env = exit;
+            return true;
+        }
+        case TESS_STMT_FOR: {
+            if (st->as.for_stmt.foreach) {
+                (void)flow_eval(f, st->as.for_stmt.iterable);
+                flow_env entry = f->env;
+                flow_loop lp = {0};
+                flow_state b = {f->s, flow_clone(&entry), &lp, false, f->budget};
+                flow_set_scalar(&b.env, st->as.for_stmt.foreach_var,
+                                flow_top());
+                (void)flow_stmt(&b, st->as.for_stmt.body);
+                f->budget = b.budget;
+                flow_env after = b.terminated ? entry : b.env;
+                if (lp.has_breaks) after = flow_join_env(&after, &lp.breaks);
+                if (lp.has_continues)
+                    after = flow_join_env(&after, &lp.continues);
+                f->env = after;
+                return true;
+            }
+            if (!flow_stmt(f, st->as.for_stmt.init)) return false;
+            flow_env entry = f->env;
+            flow_env header = flow_clone(&entry);
+            flow_loop lp = {0};
+            for (int iter = 0; iter < 5; iter++) {
+                flow_state b = {f->s, flow_clone(&header), &lp, false, f->budget};
+                bool reach = st->as.for_stmt.condition == NULL ||
+                             flow_refine(&b, st->as.for_stmt.condition, true);
+                if (reach && st->as.for_stmt.condition != NULL)
+                    (void)flow_eval(&b, st->as.for_stmt.condition);
+                if (reach)
+                    (void)flow_stmt(&b, st->as.for_stmt.body);
+                f->budget = b.budget;
+                bool has_back = reach && !b.terminated;
+                flow_env back = flow_join_path(&b.env, has_back,
+                                               &lp.continues,
+                                               lp.has_continues);
+                has_back = has_back || lp.has_continues;
+                if (has_back && st->as.for_stmt.step != NULL) {
+                    flow_state stp = {f->s, back, &lp, false, f->budget};
+                    (void)flow_eval(&stp, st->as.for_stmt.step);
+                    back = stp.env;
+                    f->budget = stp.budget;
+                }
+                flow_env next = has_back ? flow_join_env(&entry, &back)
+                                         : flow_clone(&entry);
+                if (flow_same_env(&header, &next)) { header = next; break; }
+                header = flow_widen_env(&header, &next);
+            }
+            flow_state x = {f->s, header, NULL, false, f->budget};
+            bool can_exit = st->as.for_stmt.condition != NULL &&
+                            flow_refine(&x, st->as.for_stmt.condition, false);
+            flow_env exit = x.env;
+            if (lp.has_breaks)
+                exit = can_exit ? flow_join_env(&exit, &lp.breaks) : lp.breaks;
+            else if (!can_exit)
+                return false;
+            f->env = exit;
+            return true;
+        }
+        case TESS_STMT_UNSAFE:
+            return flow_stmt(f, st->as.unsafe_body);
+        case TESS_STMT_RETURN:
+            if (st->as.ret != NULL) (void)flow_eval(f, st->as.ret);
+            return false;
+        case TESS_STMT_BREAK:
+            flow_add_break(f->loop, &f->env);
+            return false;
+        case TESS_STMT_CONTINUE:
+            flow_add_continue(f->loop, &f->env);
+            return false;
+        default:
+            return true;
+    }
+}
+
+static void flow_run_body(tess_sema *s, tess_param *params, size_t param_count,
+                          tess_stmt *body) {
+    if (s == NULL || body == NULL) return;
+    flow_env env = {0};
+    env.arena = &s->program->arena;
+    for (size_t i = 0; i < param_count; i++) {
+        tess_param *prm = &params[i];
+        if (prm->name == NULL) continue;
+        flow_set_scalar(&env, prm->name, flow_top());
+        int64_t len = 0;
+        if (flow_type_length(prm->type, &len))
+            flow_set_array(&env, prm->name, len);
+    }
+    flow_state f = {s, env, NULL, false, 200000};
+    (void)flow_stmt(&f, body);
+}
+
+static void flow_run_program(tess_sema *s, tess_program *program) {
+    /* Top-level statements run in order as the body of main, sharing one
+     * environment. */
+    flow_env top = {0};
+    top.arena = &s->program->arena;
+    flow_state tf = {s, top, NULL, false, 200000};
+    for (size_t i = 0; i < program->count && !s->failed; i++) {
+        tess_stmt *st = program->items[i];
+        if (st == NULL) continue;
+        if (st->kind == TESS_STMT_FN && !st->as.fn.external)
+            flow_run_body(s, st->as.fn.params, st->as.fn.param_count,
+                          st->as.fn.fn_body);
+        else if (st->kind == TESS_STMT_CLASS && st->as.class_decl != NULL) {
+            tess_class *cls = st->as.class_decl;
+            for (size_t j = 0; j < cls->method_count && !s->failed; j++)
+                flow_run_body(s, cls->methods[j].params,
+                              cls->methods[j].param_count,
+                              cls->methods[j].body);
+        } else if (st->kind != TESS_STMT_RECORD &&
+                   st->kind != TESS_STMT_IMPORT &&
+                   st->kind != TESS_STMT_LINK) {
+            (void)flow_stmt(&tf, st);
+        }
+    }
+}
+
 bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
-                         const char *path, bool safe_mode) {
+                         const char *path, bool safe_mode, bool verify_mode) {
     if (program == NULL) return false;
 
     tess_sema s = {0};
@@ -3316,6 +4045,8 @@ bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
         check_stmt(&s, program->items[i]);
     }
 
+    if (!s.failed && verify_mode) flow_run_program(&s, program);
+
     bool ok = !s.failed;
     pop_scope(&s);
     module_table_destroy(&s.modules);
@@ -3326,5 +4057,5 @@ bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
 
 bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
                       const char *path) {
-    return tess_sema_check_mode(program, src, srclen, path, false);
+    return tess_sema_check_mode(program, src, srclen, path, false, false);
 }

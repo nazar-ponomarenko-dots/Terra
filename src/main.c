@@ -43,6 +43,7 @@ int main(int argc, char *argv[]) {
                 .target_triple = cmd_result.target_triple,
                 .freestanding = cmd_result.freestanding,
                 .safe = cmd_result.safe,
+                .verify = cmd_result.verify,
             };
             bool build_success = engine_build_file(input_file, cmd_result.path,
                                                    cmd_result.output, &options);

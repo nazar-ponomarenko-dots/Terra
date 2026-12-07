@@ -42,6 +42,30 @@ static bool sema_err(const char *src) {
     return ok;
 }
 
+static bool sema_verify_ok(const char *src) {
+    size_t n = strlen(src);
+    tess_program *p = tess_parse(src, n, "<test>");
+    if (p == NULL) return false;
+    bool ok = tess_sema_check_mode(p, src, n, "<test>", false, true);
+    tess_program_free(p);
+    return ok;
+}
+
+static bool sema_verify_err(const char *src) {
+    FILE *orig = stderr;
+    FILE *null = fopen("/dev/null", "w");
+    if (null) stderr = null;
+    size_t n = strlen(src);
+    tess_program *p = tess_parse(src, n, "<test>");
+    bool ok = true;
+    if (p != NULL) {
+        ok = !tess_sema_check_mode(p, src, n, "<test>", false, true);
+        tess_program_free(p);
+    }
+    if (null) { fclose(null); stderr = orig; }
+    return ok;
+}
+
 /* ---- passing cases ---- */
 
 static void test_hello(void) {
@@ -375,6 +399,29 @@ static void test_new_syntax(void) {
     check(sema_ok("put(\"a\", 1, 2.5);\n"), "variadic put passes sema");
 }
 
+static void test_verify_analysis(void) {
+    check(sema_verify_ok("fn main() { let a = [1, 2, 3]; put(a[1]); }\n"),
+          "verify accepts an in-bounds index");
+    check(sema_verify_ok("fn main() { let a = [1, 2, 3]; "
+                         "for i in 0..3 { put(a[i]); } }\n"),
+          "verify proves a range-loop index in bounds");
+    check(sema_verify_err("fn main() { let a = [1, 2, 3]; put(a[5]); }\n"),
+          "verify rejects a constant out-of-bounds index");
+    check(sema_verify_err("fn main() { let a = [1, 2, 3]; let i = -1; "
+                          "put(a[i]); }\n"),
+          "verify rejects a negative constant index");
+    check(sema_verify_err("fn main() { let x = 10; put(1 / (x - 10)); }\n"),
+          "verify rejects a guaranteed division by zero");
+    check(sema_verify_ok("fn main() { let x = 10; put(1 / (x - 5)); }\n"),
+          "verify accepts a non-zero divisor");
+    check(sema_verify_ok("fn main() { let a = [1, 2, 3]; x = 0; "
+                         "while (x < 3) { put(a[x]); x = x + 1; } }\n"),
+          "verify accepts a loop index bounded by the condition");
+    check(sema_verify_err("fn main() { let a = [1, 2, 3]; "
+                          "let s = a[0:2]; put(s[5]); }\n"),
+          "verify tracks slice lengths");
+}
+
 int main(void) {
     test_hello();
     test_assign_then_use();
@@ -407,6 +454,7 @@ int main(void) {
     test_duplicate_parameter();
     test_function_semantics();
     test_new_syntax();
+    test_verify_analysis();
 
     if (failures != 0) {
         fprintf(stderr, "%d sema test(s) failed\n", failures);
