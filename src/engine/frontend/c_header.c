@@ -226,6 +226,11 @@ static bool map_type_tokens(const tok *toks, size_t count, size_t stars,
         if (!is_type_keyword(t[i])) { all_keywords = false; break; }
     if (all_keywords) {
         if (!map_keyword_combo(t, n, &result)) return false;
+        if (result == NULL) {
+            /* A bare `void`: callers treat NULL as "no value". */
+            *out = NULL;
+            return true;
+        }
     } else {
         size_t base_end = 1;
         if (word_equals(t[0], "struct") || word_equals(t[0], "union") ||
@@ -572,7 +577,11 @@ static bool scan_tokens(const tok *toks, size_t count, tess_c_header_set *set) {
                     else if (tok_is_punct(toks[i], '}')) depth--;
                     i++;
                 }
-                continue;
+                /* A braced body (struct/union/enum definition or an inline
+                 * function) ends the current declaration. Without this break
+                 * the scanner would keep reading until the next `;` and
+                 * swallow the prototype that follows the body. */
+                break;
             }
             if (tok_is_punct(toks[i], '}')) {
                 if (transparent_extern) {
@@ -743,15 +752,20 @@ static bool strip_source(const char *src, size_t len, char *out,
                     }
                 }
             }
-            /* Skip continuation lines of the directive. */
+            /* Skip continuation lines of the directive: a line ending in
+             * `\` continues the preprocessor line, and its text must not
+             * leak into the declaration stream. */
             i = line;
-            while (i > 0 && src[i - 1] == '\\') {
-                if (i >= len) break;
-                for (size_t k = i; k <= i && k < len; k++) out[k] = ' ';
-                out[i] = src[i] == '\n' ? '\n' : ' ';
-                i++;
-                while (i < len && src[i] != '\n') { out[i] = ' '; i++; }
-                if (i < len) { out[i] = '\n'; i++; }
+            while (i < len) {
+                size_t nl = i;
+                size_t k = nl;
+                while (k > 0 && (src[k - 1] == ' ' || src[k - 1] == '\t' ||
+                                 src[k - 1] == '\r'))
+                    k--;
+                if (k == 0 || src[k - 1] != '\\') break;
+                out[nl] = '\n';
+                i = nl + 1;
+                while (i < len && src[i] != '\n') out[i++] = ' ';
             }
             continue;
         }
