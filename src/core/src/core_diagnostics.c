@@ -13,7 +13,14 @@ bool core_diagnostics_json_mode(void) { return json_mode; }
 void core_diagnostics_write_json(FILE *out, const char *path,
                                  const char *message,
                                  const core_located *at) {
-    core_json_value *doc = core_diagnostics_json(path, message, at);
+    core_diagnostics_write_json_kind(out, "error", path, message, at);
+}
+
+void core_diagnostics_write_json_kind(FILE *out, const char *severity,
+                                      const char *path, const char *message,
+                                      const core_located *at) {
+    core_json_value *doc =
+        core_diagnostics_json_kind(path, severity, message, at);
     if (doc == NULL) return;
     char *text = core_json_render(doc);
     if (text != NULL) {
@@ -405,15 +412,87 @@ const char *core_get_hint(const char *message) {
          "the divisor is zero on every path; check the expression before dividing."},
         {"shift count is out of range",
          "shift by an amount between 0 and the width of the type minus one."},
+        {"expected a class name",
+         "write the class name after the declaration, for example `class Box { ... }`."},
+        {"expected a field or method declaration",
+         "declare a field as `name: type;` or a method as `fn name(...) { ... }`."},
+        {"expected a function name after `fn`",
+         "write `fn name(...) -> type { ... }`."},
+        {"expected a method name", "write the method name before its parameter list."},
+        {"expected a module name after `@`",
+         "write a known module name after `@`, such as `@math.sqrt(...)`."},
+        {"expected an alias after `as`",
+         "write the local name for the import, for example `import \"stdio.h\" as stdio;`."},
+        {"expected a parameter",
+         "write parameters as `name: type`, separated by commas."},
+        {"expected a parameter name", "write a parameter name before its `: type`."},
+        {"expected a record field name", "write a field as `name: type;`."},
+        {"expected a record name",
+         "write `struct Name { ... }`, `union Name { ... }` or `record Name { ... }`."},
+        {"expected `case` or `else` in match",
+         "write `case value => result,` or `else => result,`."},
+        {"expected `fn` after `extern`", "write `extern fn name(...) -> type;`."},
+        {"expected `in` after the loop variable",
+         "write `for item in collection { ... }`."},
+        {"expected a loop variable after `for`",
+         "write `for item in collection { ... }`."},
+        {"expected module name or string path after `import`",
+         "write `import math;` or `import \"stdio.h\";`."},
+        {"expected `:` or a method body after the member name",
+         "write `name: type;` for a field or `fn name(...) { ... }` for a method."},
+        {"expected a member name after `.`", "write the field or method name after the dot."},
+        {"expected a library name after `link`", "write `link \"library\";`."},
+        {"expected `;` after import", "terminate the import with `;`."},
+        {"array literal cannot be empty", "add at least one element, for example `[0]` or `[0; 4]`."},
+        {"fixed array type needs a constant length",
+         "write an integer literal length, for example `int[3]`."},
+        {"array[...] needs a constant length",
+         "write an integer literal length, for example `array[i32, 3]`."},
+        {"array length is out of range", "use a positive length that fits the target."},
+        {"repeat count is out of range", "use a small positive count, for example `[0.0; 4]`."},
+        {"repeat count must be an integer literal",
+         "write a decimal integer literal as the count."},
+        {"asm currently requires one string template",
+         "write `asm volatile(\"...\");` with one string template."},
+        {"`...` must be the final parameter", "move `...` to the end of the parameter list."},
+        {"variadic parameters require an extern function",
+         "declare variadic parameters only on `extern fn`."},
+        {"integer literal is too long", "use a shorter literal or a smaller type."},
+        {"float literal is too long", "use a shorter floating-point literal."},
+        {"invalid interpolation expression", "put a normal expression inside `{ ... }`."},
+        {"unexpected token after interpolation expression",
+         "close the interpolation right after the expression."},
+        {"unmatched `}` in interpolated string", "escape a literal brace as `}}`."},
+        {"unterminated `{` in interpolated string",
+         "close the interpolation with `}` or escape a literal brace as `{{`."},
+        {"a `fn` method must declare its parameter list",
+         "write `fn name() { ... }` even when there are no parameters."},
+        {"address-of requires an assignable expression",
+         "take the address of a variable, field or element, for example `&value`."},
+        {"record field initializer has incompatible type",
+         "give the field a value of its declared type."},
+        {"struct and union declarations are only allowed at top level",
+         "move the declaration out of the function body."},
+        {"unsafe block has no body", "put the unchecked operations inside `unsafe { ... }`."},
+        {"unary negation requires numeric type",
+         "negate only integers or floats."},
+        {"unknown field type", "declare the type first or fix its spelling."},
+        {"unknown return type", "declare the return type first or fix its spelling."},
+        {"expected ",
+         "check the tokens around the caret; a name, type or delimiter is missing."},
+        {"unused variable",
+         "remove it, use it, or prefix the name with `_` to keep it intentionally."},
+        {"unreachable statement",
+         "remove it or move it before the terminating statement."},
     };
 
     if (!message) return NULL;
-    /* Coded diagnostics read `E1001: undefined name ...`; match the hint
+    /* Coded diagnostics read `E1001: ...` or `W0001: ...`; match the hint
      * rules against the text after the code. */
-    if (message[0] == 'E' && message[1] >= '0' && message[1] <= '9' &&
-        message[2] >= '0' && message[2] <= '9' && message[3] >= '0' &&
-        message[3] <= '9' && message[4] >= '0' && message[4] <= '9' &&
-        message[5] == ':' && message[6] == ' ')
+    if ((message[0] == 'E' || message[0] == 'W') && message[1] >= '0' &&
+        message[1] <= '9' && message[2] >= '0' && message[2] <= '9' &&
+        message[3] >= '0' && message[3] <= '9' && message[4] >= '0' &&
+        message[4] <= '9' && message[5] == ':' && message[6] == ' ')
         message += 7;
     for (size_t i = 0; i < sizeof(rules) / sizeof(rules[0]); i++) {
         size_t n = strlen(rules[i].prefix);
@@ -421,6 +500,93 @@ const char *core_get_hint(const char *message) {
             return rules[i].hint;
         }
     }
+    return NULL;
+}
+
+/* Stable numeric code for a diagnostic message, or NULL when it has none.
+ * Messages that already start with a code return NULL. */
+const char *core_diagnostic_code(const char *message) {
+    if (message == NULL) return NULL;
+    if (message[0] == 'E' && message[1] >= '0' && message[1] <= '9' &&
+        message[2] >= '0' && message[2] <= '9' && message[3] >= '0' &&
+        message[3] <= '9' && message[4] >= '0' && message[4] <= '9' &&
+        message[5] == ':')
+        return NULL;
+
+    static const struct {
+        const char *prefix;
+        const char *code;
+    } rules[] = {
+        /* Lexical */
+        {"unexpected character", "E0001"},
+        {"unterminated ", "E0001"},
+        {"unknown escape sequence", "E0001"},
+        {"malformed ", "E0001"},
+        {"invalid suffix on number", "E0001"},
+        {"invalid integer literal", "E0001"},
+        {"invalid float literal", "E0001"},
+        {"`\\x` needs two hex digits", "E0001"},
+        /* Resource limits */
+        {"maximum ", "E0003"},
+        {"out of memory", "E0003"},
+        /* Safety boundaries */
+        {"native C calls are unchecked", "E1200"},
+        {"function contains unchecked operations", "E1200"},
+        {"raw pointer", "E1200"},
+        {"slice came from an unchecked boundary", "E1200"},
+        {"secure_zero on an untrusted slice", "E1200"},
+        /* Declarations */
+        {"cannot assign to constant", "E1300"},
+        {"cannot assign to a function name", "E1300"},
+        {"cannot assign to class", "E1300"},
+        {"cannot assign to builtin", "E1300"},
+        {"variable `", "E1300"},
+        {"variable is already declared", "E1300"},
+        {"duplicate", "E1300"},
+        {"`main` must be", "E1300"},
+        {"a top-level const", "E1300"},
+        /* Types */
+        {"cannot assign", "E1100"},
+        {"initializer is incompatible", "E1100"},
+        {"record field initializer has incompatible type", "E1100"},
+        {"binary operator requires numeric types", "E1100"},
+        {"incompatible types in comparison", "E1100"},
+        {"unary negation requires numeric type", "E1100"},
+        {"ternary condition must be bool", "E1100"},
+        {"if condition must be bool", "E1100"},
+        {"while condition must be bool", "E1100"},
+        {"for condition must be bool", "E1100"},
+        /* Calls */
+        {"wrong number of arguments", "E1400"},
+        {"method `", "E1400"},
+        /* Sequences */
+        {"array", "E1500"},
+        {"index", "E1500"},
+        {"slicing", "E1500"},
+        /* Modules and C interop */
+        {"unknown module", "E1600"},
+        {"file imports are not supported", "E1600"},
+        {"C header must be", "E1600"},
+        {"unknown member", "E1600"},
+        /* Control flow */
+        {"`break` is only valid", "E1700"},
+        {"`continue` is only valid", "E1700"},
+        {"`return` outside", "E1700"},
+        /* Syntax (last, so the specific rules above win) */
+        {"expected ", "E0002"},
+        {"invalid ", "E0002"},
+        {"unexpected token", "E0002"},
+        {"repeat count", "E0002"},
+        {"library name", "E0002"},
+        {"import path cannot", "E0002"},
+        {"C header name cannot", "E0002"},
+    };
+    for (size_t i = 0; i < sizeof rules / sizeof rules[0]; i++) {
+        size_t n = strlen(rules[i].prefix);
+        if (strncmp(message, rules[i].prefix, n) == 0) return rules[i].code;
+    }
+    /* Argument-count messages start with the function name. */
+    if (strstr(message, " expects ") != NULL) return "E1400";
     return NULL;
 }
 
@@ -639,7 +805,13 @@ void core_located_free(core_located *at) {
 
 char *core_format_block(const char *path, const char *message,
                         const core_located *at) {
+    return core_format_block_kind(path, "error", message, at);
+}
+
+char *core_format_block_kind(const char *path, const char *severity,
+                             const char *message, const core_located *at) {
     if (!path || !message || !at) return NULL;
+    if (severity == NULL) severity = "error";
 
     size_t width = u32_digits(at->line);
     if (at->has_related) {
@@ -654,7 +826,9 @@ char *core_format_block(const char *path, const char *message,
     ok = ok && db_u32(&b, at->line);
     ok = ok && db_putc(&b, ':');
     ok = ok && db_u32(&b, at->col);
-    ok = ok && db_puts(&b, ": error: ");
+    ok = ok && db_puts(&b, ": ");
+    ok = ok && db_puts(&b, severity);
+    ok = ok && db_puts(&b, ": ");
     ok = ok && db_puts(&b, message);
     ok = ok && db_putc(&b, '\n');
 
@@ -713,16 +887,23 @@ char *core_format_block(const char *path, const char *message,
 
 core_json_value *core_diagnostics_json(const char *path, const char *message,
                                        const core_located *at) {
+    return core_diagnostics_json_kind(path, "error", message, at);
+}
+
+core_json_value *core_diagnostics_json_kind(const char *path,
+                                            const char *severity,
+                                            const char *message,
+                                            const core_located *at) {
     if (!at) return NULL;
 
     /* The caret is ASCII spaces plus '^'; the reported column is the start
      * of the span, independent of how wide the underline is. */
     uint64_t caret_col = at->col > 0 ? (uint64_t)(at->col - 1) : 0;
 
-    const char *keys[11] = {"path",   "line",     "column", "message",
+    const char *keys[12] = {"path",   "line",     "column", "message",
                             "excerpt", "caret",   "windowed", "hint",
-                            "help",   "fix",      "related"};
-    core_json_value *vals[11] = {0};
+                            "help",   "fix",      "related", "severity"};
+    core_json_value *vals[12] = {0};
 
     vals[0] = core_json_string(path ? path : "");
     vals[1] = core_json_uint(at->line);
@@ -764,19 +945,20 @@ core_json_value *core_diagnostics_json(const char *path, const char *message,
     } else {
         vals[10] = core_json_null();
     }
+    vals[11] = core_json_string(severity ? severity : "error");
 
-    for (size_t i = 0; i < 11; i++) {
+    for (size_t i = 0; i < 12; i++) {
         if (!vals[i]) {
-            for (size_t j = 0; j < 11; j++) {
+            for (size_t j = 0; j < 12; j++) {
                 core_json_free(vals[j]);
             }
             return NULL;
         }
     }
 
-    core_json_value *doc = core_json_object(keys, vals, 11);
+    core_json_value *doc = core_json_object(keys, vals, 12);
     if (!doc) {
-        for (size_t i = 0; i < 11; i++) {
+        for (size_t i = 0; i < 12; i++) {
             core_json_free(vals[i]);
         }
     }

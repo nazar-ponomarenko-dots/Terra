@@ -186,6 +186,8 @@ rm -rf bin/ build/
 | | `--fix` | Apply the first suggested source fix and exit |
 | | `--explain <code>` | Print a longer explanation for a diagnostic code (for example `--explain E1001`) |
 | | `--json` | Emit diagnostics as machine-readable JSON on stderr |
+| | `--deny-warnings` | Treat warnings as errors |
+| | `--no-warnings` | Silence warnings |
 | `-q` | `--quiet` | Suppress progress messages |
 | | `--` | Treat all following arguments as paths |
 

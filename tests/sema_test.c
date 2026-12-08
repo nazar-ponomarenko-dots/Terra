@@ -46,7 +46,7 @@ static bool sema_verify_ok(const char *src) {
     size_t n = strlen(src);
     tess_program *p = tess_parse(src, n, "<test>");
     if (p == NULL) return false;
-    bool ok = tess_sema_check_mode(p, src, n, "<test>", false, true);
+    bool ok = tess_sema_check_mode(p, src, n, "<test>", false, true, 0);
     tess_program_free(p);
     return ok;
 }
@@ -59,7 +59,7 @@ static bool sema_verify_err(const char *src) {
     tess_program *p = tess_parse(src, n, "<test>");
     bool ok = true;
     if (p != NULL) {
-        ok = !tess_sema_check_mode(p, src, n, "<test>", false, true);
+        ok = !tess_sema_check_mode(p, src, n, "<test>", false, true, 0);
         tess_program_free(p);
     }
     if (null) { fclose(null); stderr = orig; }
@@ -70,8 +70,32 @@ static bool sema_safe_ok(const char *src) {
     size_t n = strlen(src);
     tess_program *p = tess_parse(src, n, "<test>");
     if (p == NULL) return false;
-    bool ok = tess_sema_check_mode(p, src, n, "<test>", true, false);
+    bool ok = tess_sema_check_mode(p, src, n, "<test>", true, false, 0);
     tess_program_free(p);
+    return ok;
+}
+
+static bool sema_warn_ok(const char *src) {
+    size_t n = strlen(src);
+    tess_program *p = tess_parse(src, n, "<test>");
+    if (p == NULL) return false;
+    bool ok = tess_sema_check_mode(p, src, n, "<test>", false, false, 1);
+    tess_program_free(p);
+    return ok;
+}
+
+static bool sema_warn_denied(const char *src) {
+    FILE *orig = stderr;
+    FILE *null = fopen("/dev/null", "w");
+    if (null) stderr = null;
+    size_t n = strlen(src);
+    tess_program *p = tess_parse(src, n, "<test>");
+    bool ok = false;
+    if (p != NULL) {
+        ok = !tess_sema_check_mode(p, src, n, "<test>", false, false, 2);
+        tess_program_free(p);
+    }
+    if (null) { fclose(null); stderr = orig; }
     return ok;
 }
 
@@ -450,6 +474,16 @@ static void test_verify_analysis(void) {
           "verify tracks slice lengths");
 }
 
+static void test_warnings(void) {
+    const char *unused = "fn main() { let x = 1; }\n";
+    check(sema_warn_ok(unused), "unused variable is only a warning");
+    check(sema_warn_denied(unused), "--deny-warnings promotes it to an error");
+    check(sema_warn_ok("fn main() { let x = 1; put(x); }\n"),
+          "a used variable produces no warning");
+    check(sema_warn_denied("fn main() { return; put(1); }\n"),
+          "unreachable code is denied");
+}
+
 int main(void) {
     test_hello();
     test_assign_then_use();
@@ -483,6 +517,7 @@ int main(void) {
     test_function_semantics();
     test_new_syntax();
     test_verify_analysis();
+    test_warnings();
 
     if (failures != 0) {
         fprintf(stderr, "%d sema test(s) failed\n", failures);

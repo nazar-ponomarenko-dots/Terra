@@ -37,6 +37,7 @@ typedef struct {
     const char *array_type;
     bool is_parameter;
     bool is_const;
+    bool used;           /* read at least once, for the unused-variable lint */
     uint32_t start;      /* source span of the declaration, for diagnostics */
     uint32_t end;
     bool stack_slice;
@@ -288,6 +289,7 @@ static bool scope_define(tess_scope *sc, const char *name, sym_kind kind,
             e->array_type = NULL;
             e->is_parameter = false;
             e->is_const = false;
+            e->used = false;
             e->start = 0;
             e->end = 0;
             e->stack_slice = false;
@@ -321,6 +323,8 @@ typedef struct {
     const char  *path;
     bool         failed;
     bool         safe_mode;
+    int          warning_level; /* 0 allow, 1 warn, 2 deny */
+    int          warning_count;
     size_t       unsafe_depth;
     tess_scope  *scope;
     /* Current class being analysed (NULL at top level). */
@@ -354,6 +358,14 @@ static void report_full(tess_sema *s, uint32_t start, uint32_t end,
                         const char *related_label, const char *msg) {
     if (s->failed) return;   /* report only the first error */
     s->failed = true;
+
+    /* Attach the stable code for this kind of message, if it has one. */
+    char code_buf[640];
+    const char *code = core_diagnostic_code(msg);
+    if (code != NULL) {
+        snprintf(code_buf, sizeof code_buf, "%s: %s", code, msg);
+        msg = code_buf;
+    }
 
     const char *name = s->path ? s->path : "<input>";
     core_located *at = core_locate(s->src, s->srclen, (core_span){start, end}, msg);
@@ -411,6 +423,31 @@ static void report_full(tess_sema *s, uint32_t start, uint32_t end,
 static void report(tess_sema *s, uint32_t start, uint32_t end,
                    const char *msg) {
     report_full(s, start, end, 0, 0, NULL, msg);
+}
+
+/* A non-fatal diagnostic. At warning level 2 it is promoted to an error, so
+ * the compile fails after the message is printed. */
+static void warn(tess_sema *s, uint32_t start, uint32_t end, const char *msg) {
+    if (s->warning_level == 0 || s->failed) return;
+    s->warning_count++;
+    const char *name = s->path ? s->path : "<input>";
+    core_located *at = core_locate(s->src, s->srclen, (core_span){start, end},
+                                   msg);
+    if (at == NULL) return;
+    if (core_diagnostics_json_mode()) {
+        core_diagnostics_write_json_kind(stderr, "warning", name, msg, at);
+        core_located_free(at);
+    } else {
+        char *block = core_format_block_kind(name, "warning", msg, at);
+        if (block != NULL) {
+            fputs(block, stderr);
+            size_t n = strlen(block);
+            if (n == 0 || block[n - 1] != '\n') fputc('\n', stderr);
+            core_free(block);
+        }
+        core_located_free(at);
+    }
+    if (s->warning_level >= 2) s->failed = true;
 }
 
 /* -------------------------------------------------------------------------
@@ -594,6 +631,19 @@ static bool push_scope(tess_sema *s, tess_scope *sc, bool in_method) {
 
 static void pop_scope(tess_sema *s) {
     tess_scope *sc = s->scope;
+    /* Unused-variable lint: report locals that were never read. Parameters
+     * are the caller's business, and `_name` is the usual opt-out. */
+    if (sc->table != NULL) {
+        for (size_t i = 0; i < sc->cap; i++) {
+            sym_entry *e = &sc->table[i];
+            if (e->name == NULL || e->kind != SYM_VAR) continue;
+            if (e->is_parameter || e->used || e->name[0] == '_') continue;
+            if (e->start >= e->end) continue;
+            char msg[256];
+            snprintf(msg, sizeof msg, "W0001: unused variable `%s`", e->name);
+            warn(s, e->start, e->end, msg);
+        }
+    }
     s->scope = sc->parent;
     scope_destroy(sc);
 }
@@ -1476,6 +1526,18 @@ static const char *type_label(tess_type t) {
     return "unknown";
 }
 
+/* Concrete conversion the reader can paste when two types do not match. */
+static const char *conversion_hint(tess_type from, tess_type to) {
+    if (from == TYPE_STR && to == TYPE_INT) return "convert with `int(value)`";
+    if (from == TYPE_STR && to == TYPE_FLOAT) return "convert with `float(value)`";
+    if (from == TYPE_INT && to == TYPE_FLOAT) return "convert with `float(value)`";
+    if (from == TYPE_FLOAT && to == TYPE_INT) return "convert with `int(value)`";
+    if ((from == TYPE_INT || from == TYPE_FLOAT || from == TYPE_BOOL) &&
+        to == TYPE_STR)
+        return "convert with `str(value)`";
+    return NULL;
+}
+
 /* Validate a method call's arity and argument types. */
 static bool check_method_args(tess_sema *s, tess_expr *call,
                               tess_class *cls, tess_method *method,
@@ -1677,6 +1739,7 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                                   suggest_scope_name(s, e->as.ident));
                 return false;
             }
+            sym->used = true;
             return true;
         }
 
@@ -2293,8 +2356,13 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     default: break;
                 }
                 
-                snprintf(msg, sizeof msg,
-                         "cannot assign %s to %s", t2, t1);
+                const char *hint = conversion_hint(value_type, target_type);
+                if (hint != NULL)
+                    snprintf(msg, sizeof msg, "cannot assign %s to %s; %s", t2,
+                             t1, hint);
+                else
+                    snprintf(msg, sizeof msg,
+                             "cannot assign %s to %s", t2, t1);
                 report(s, e->start, e->end, msg);
                 return false;
             }
@@ -2757,8 +2825,16 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     tess_type init_type = infer_expr_type(s, value);
                     if (st->as.assign.declared_type &&
                         !can_assign(var_type, init_type) && init_type != TYPE_NULL) {
-                        report(s, st->start, st->end,
-                               "initializer is incompatible with declared variable type");
+                        const char *hint = conversion_hint(init_type, var_type);
+                        char msg[256];
+                        if (hint != NULL)
+                            snprintf(msg, sizeof msg,
+                                     "initializer is incompatible with declared variable type; %s",
+                                     hint);
+                        else
+                            snprintf(msg, sizeof msg,
+                                     "initializer is incompatible with declared variable type");
+                        report(s, st->start, st->end, msg);
                         return false;
                     }
                     tess_class *var_cls = class_from_construction(s, value);
@@ -2881,9 +2957,18 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     if (!can_assign(target_type, value_type) &&
                         value_type != TYPE_NULL) {
                         char msg[256];
-                        snprintf(msg, sizeof msg,
-                                 "cannot assign %s to %s",
-                                 type_label(value_type), type_label(target_type));
+                        const char *hint = conversion_hint(value_type,
+                                                           target_type);
+                        if (hint != NULL)
+                            snprintf(msg, sizeof msg,
+                                     "cannot assign %s to %s; %s",
+                                     type_label(value_type),
+                                     type_label(target_type), hint);
+                        else
+                            snprintf(msg, sizeof msg,
+                                     "cannot assign %s to %s",
+                                     type_label(value_type),
+                                     type_label(target_type));
                         report(s, st->start, st->end, msg);
                         return false;
                     }
@@ -2902,9 +2987,18 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 if (!can_assign(target_type, value_type) &&
                     value_type != TYPE_NULL && target_type != TYPE_NULL) {
                     char msg[256];
-                    snprintf(msg, sizeof msg,
-                             "cannot assign %s to %s",
-                             type_label(value_type), type_label(target_type));
+                    const char *hint = conversion_hint(value_type,
+                                                       target_type);
+                    if (hint != NULL)
+                        snprintf(msg, sizeof msg,
+                                 "cannot assign %s to %s; %s",
+                                 type_label(value_type),
+                                 type_label(target_type), hint);
+                    else
+                        snprintf(msg, sizeof msg,
+                                 "cannot assign %s to %s",
+                                 type_label(value_type),
+                                 type_label(target_type));
                     report(s, st->start, st->end, msg);
                     return false;
                 }
@@ -3135,11 +3229,23 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 report(s, st->start, st->end, "out of memory while analysing scope");
                 return false;
             }
+            bool terminated = false;
             for (size_t i = 0; i < st->as.block.count; i++) {
-                if (!check_stmt(s, st->as.block.items[i])) {
+                tess_stmt *item = st->as.block.items[i];
+                if (terminated && item != NULL) {
+                    warn(s, item->start, item->end,
+                         "W0002: unreachable statement");
+                    terminated = false; /* report once per dead region */
+                }
+                if (!check_stmt(s, item)) {
                     pop_scope(s);
                     return false;
                 }
+                if (item != NULL &&
+                    (item->kind == TESS_STMT_RETURN ||
+                     item->kind == TESS_STMT_BREAK ||
+                     item->kind == TESS_STMT_CONTINUE))
+                    terminated = true;
             }
             pop_scope(s);
             return true;
@@ -3187,7 +3293,9 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         snprintf(msg, sizeof msg,
                                  "duplicate field `%s` in class `%s`",
                                  cls->fields[i].name, cls->name);
-                        report(s, cls->fields[i].start, cls->fields[i].end, msg);
+                        report_full(s, cls->fields[i].start, cls->fields[i].end,
+                                    cls->fields[j].start, cls->fields[j].end,
+                                    "first declared here", msg);
                         return false;
                     }
                 }
@@ -3200,7 +3308,11 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         snprintf(msg, sizeof msg,
                                  "duplicate method `%s` in class `%s`",
                                  cls->methods[i].name, cls->name);
-                        report(s, cls->methods[i].start, cls->methods[i].end, msg);
+                        report_full(s, cls->methods[i].start,
+                                    cls->methods[i].end,
+                                    cls->methods[j].start,
+                                    cls->methods[j].end,
+                                    "first declared here", msg);
                         return false;
                     }
                 }
@@ -3441,7 +3553,9 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 if (prior && prior->kind == TESS_STMT_CLASS && prior->as.class_decl)
                     other = prior->as.class_decl->name;
                 if (other && strcmp(other, record->name) == 0) {
-                    report(s, st->start, st->end, "duplicate type name");
+                    report_full(s, st->start, st->end, prior->start,
+                                prior->end, "first declared here",
+                                "duplicate type name");
                     return false;
                 }
             }
@@ -3454,8 +3568,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 }
                 for (size_t j = 0; j < i; j++) {
                     if (strcmp(record->fields[i].name, record->fields[j].name) == 0) {
-                        report(s, record->fields[i].start, record->fields[i].end,
-                               "duplicate field name in struct or union");
+                        report_full(s, record->fields[i].start,
+                                    record->fields[i].end,
+                                    record->fields[j].start,
+                                    record->fields[j].end,
+                                    "first declared here",
+                                    "duplicate field name in struct or union");
                         return false;
                     }
                 }
@@ -4327,14 +4445,16 @@ static void flow_run_program(tess_sema *s, tess_program *program) {
 }
 
 bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
-                         const char *path, bool safe_mode, bool verify_mode) {
+                         const char *path, bool safe_mode, bool verify_mode,
+                         int warning_level) {
     return tess_sema_check_mode_fix(program, src, srclen, path, safe_mode,
-                                    verify_mode, NULL);
+                                    verify_mode, warning_level, NULL);
 }
 
 bool tess_sema_check_mode_fix(tess_program *program, const char *src,
                               size_t srclen, const char *path, bool safe_mode,
-                              bool verify_mode, tess_fix *fix) {
+                              bool verify_mode, int warning_level,
+                              tess_fix *fix) {
     if (fix != NULL) fix->valid = false;
     if (program == NULL) return false;
 
@@ -4344,6 +4464,7 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
     s.srclen = src ? srclen : 0;
     s.path = path ? path : "<input>";
     s.safe_mode = safe_mode;
+    s.warning_level = warning_level;
     /* A file-level `unsafe;` opt-in makes every statement an unchecked
      * boundary, exactly like wrapping the file in `unsafe { }`. */
     if (program->unsafe_all) s.unsafe_depth = 1;
@@ -4393,7 +4514,24 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
                 char msg[256];
                 snprintf(msg, sizeof msg, "duplicate type name `%s`",
                          cls->name);
-                report(&s, cls->start, cls->end, msg);
+                uint32_t prior_start = 0, prior_end = 0;
+                for (size_t j = 0; j < i; j++) {
+                    tess_stmt *prior = program->items[j];
+                    const char *other = NULL;
+                    if (prior && prior->kind == TESS_STMT_CLASS &&
+                        prior->as.class_decl)
+                        other = prior->as.class_decl->name;
+                    else if (prior && prior->kind == TESS_STMT_RECORD &&
+                             prior->as.record_decl)
+                        other = prior->as.record_decl->name;
+                    if (other && strcmp(other, cls->name) == 0) {
+                        prior_start = prior->start;
+                        prior_end = prior->end;
+                        break;
+                    }
+                }
+                report_full(&s, cls->start, cls->end, prior_start, prior_end,
+                            "first declared here", msg);
                 break;
             }
         }
@@ -4420,7 +4558,8 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
             tess_stmt *prior = program->items[j];
             if (prior && prior->kind == TESS_STMT_FN &&
                 strcmp(prior->as.fn.name, st->as.fn.name) == 0) {
-                report(&s, st->start, st->end, "duplicate function name");
+                report_full(&s, st->start, st->end, prior->start, prior->end,
+                            "first declared here", "duplicate function name");
                 break;
             }
         }
@@ -4458,5 +4597,5 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
 
 bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
                       const char *path) {
-    return tess_sema_check_mode(program, src, srclen, path, false, false);
+    return tess_sema_check_mode(program, src, srclen, path, false, false, 0);
 }

@@ -26,6 +26,10 @@ typedef struct tess_parse_error {
     uint32_t start;
     uint32_t end;
     char message[256];
+    bool has_fix;
+    uint32_t fix_start;
+    uint32_t fix_end;
+    char fix_text[16];
 } tess_parse_error;
 
 typedef struct {
@@ -42,6 +46,10 @@ typedef struct {
     tess_parse_error *errors;
     tess_parse_error *errors_tail;
     size_t error_count;
+    bool pending_fix;
+    uint32_t pending_fix_start;
+    uint32_t pending_fix_end;
+    char pending_fix_text[16];
     tess_program *program;
     int depth;
 } tess_parser;
@@ -78,6 +86,13 @@ static bool fail_at(tess_parser *p, const char *message, size_t start,
             err->start = p->err_start;
             err->end = p->err_end;
             snprintf(err->message, sizeof err->message, "%s", p->message);
+            err->has_fix = p->pending_fix;
+            err->fix_start = p->pending_fix_start;
+            err->fix_end = p->pending_fix_end;
+            if (p->pending_fix)
+                snprintf(err->fix_text, sizeof err->fix_text, "%s",
+                         p->pending_fix_text);
+            p->pending_fix = false;
             if (p->errors_tail != NULL) p->errors_tail->next = err;
             else p->errors = err;
             p->errors_tail = err;
@@ -190,6 +205,22 @@ static bool expect(tess_parser *p, tess_token_kind kind, const char *what) {
     if (p->cur.kind == kind) {
         advance(p);
         return true;
+    }
+    /* A missing closing token is mechanically fixable: remember an insertion
+     * at the current position for --fix. */
+    const char *insert = NULL;
+    switch (kind) {
+        case TESS_TOK_SEMI: insert = ";"; break;
+        case TESS_TOK_RPAREN: insert = ")"; break;
+        case TESS_TOK_RBRACKET: insert = "]"; break;
+        case TESS_TOK_RBRACE: insert = "}"; break;
+        default: break;
+    }
+    if (insert != NULL) {
+        p->pending_fix = true;
+        p->pending_fix_start = (uint32_t)p->cur.start;
+        p->pending_fix_end = (uint32_t)p->cur.start;
+        snprintf(p->pending_fix_text, sizeof p->pending_fix_text, "%s", insert);
     }
     char got[64];
     char message[256];
@@ -2149,12 +2180,24 @@ static tess_stmt *parse_fn(tess_parser *p, bool external) {
 }
 
 static void report_error(const char *src, size_t srclen, const char *path,
-                         uint32_t start, uint32_t end, const char *message) {
+                         uint32_t start, uint32_t end, const char *message,
+                         const char *help) {
+    char code_buf[640];
+    const char *code = core_diagnostic_code(message);
+    if (code != NULL) {
+        snprintf(code_buf, sizeof code_buf, "%s: %s", code, message);
+        message = code_buf;
+    }
     const char *name = path != NULL ? path : "<input>";
     core_located *at = core_locate(src, srclen, (core_span){start, end}, message);
     if (at == NULL) {
         fprintf(stderr, "%s: error: %s\n", name, message);
         return;
+    }
+    if (help != NULL) {
+        size_t n = strlen(help);
+        at->help = core_alloc(n + 1);
+        if (at->help != NULL) memcpy(at->help, help, n + 1);
     }
     if (core_diagnostics_json_mode()) {
         core_diagnostics_write_json(stderr, name, message, at);
@@ -2177,6 +2220,12 @@ static void report_error(const char *src, size_t srclen, const char *path,
 }
 
 tess_program *tess_parse(const char *src, size_t len, const char *path) {
+    return tess_parse_fix(src, len, path, NULL);
+}
+
+tess_program *tess_parse_fix(const char *src, size_t len, const char *path,
+                             tess_fix *fix) {
+    if (fix != NULL) fix->valid = false;
     if (src == NULL && len != 0) {
         return NULL;
     }
@@ -2261,8 +2310,23 @@ tess_program *tess_parse(const char *src, size_t len, const char *path) {
     }
 
     if (p.errors != NULL || p.failed) {
-        for (tess_parse_error *err = p.errors; err != NULL; err = err->next)
-            report_error(source, len, path, err->start, err->end, err->message);
+        for (tess_parse_error *err = p.errors; err != NULL; err = err->next) {
+            char help[64];
+            const char *help_text = NULL;
+            if (err->has_fix) {
+                snprintf(help, sizeof help, "insert `%s` here", err->fix_text);
+                help_text = help;
+                if (fix != NULL && !fix->valid) {
+                    fix->valid = true;
+                    fix->start = err->fix_start;
+                    fix->end = err->fix_end;
+                    snprintf(fix->replacement, sizeof fix->replacement, "%s",
+                             err->fix_text);
+                }
+            }
+            report_error(source, len, path, err->start, err->end,
+                         err->message, help_text);
+        }
         tess_program_free(program);
         core_free(source);
         return NULL;

@@ -25,6 +25,8 @@ typedef struct {
     bool fix;         /* --fix: apply the first suggested source fix     */
     char *explain;    /* --explain <code>: print the error explanation    */
     bool json;        /* --json: machine-readable diagnostics            */
+    bool deny_warnings; /* --deny-warnings: warnings fail the build       */
+    bool no_warnings;   /* --no-warnings: silence warnings                */
     bool quiet;       /* -q/--quiet: suppress progress messages          */
 } cmd_data;
 

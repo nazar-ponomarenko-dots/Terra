@@ -11,6 +11,42 @@ static bool print_explanation(const char *code) {
         const char *code;
         const char *text;
     } table[] = {
+        {"E0001", "E0001: lexical error\n\n"
+                  "The source text could not be split into tokens: an "
+                  "unterminated string or comment, an unknown escape, or a "
+                  "malformed numeric literal. Fix the text at the caret."},
+        {"E0002", "E0002: syntax error\n\n"
+                  "The parser expected a different token. Check the construct "
+                  "around the caret: a name, type, operator or closing "
+                  "delimiter is usually missing."},
+        {"E0003", "E0003: resource limit\n\n"
+                  "The input is too large or too deeply nested, or memory ran "
+                  "out. Split the program or reduce the nesting."},
+        {"E1100", "E1100: type error\n\n"
+                  "The value's type does not match what the operation needs. "
+                  "Convert explicitly with `int(...)`, `float(...)` or "
+                  "`str(...)`, or use a boolean comparison."},
+        {"E1200", "E1200: unchecked operation\n\n"
+                  "Raw pointers, native C calls and asm are unchecked. Put "
+                  "them inside `unsafe { ... }`, or write `unsafe;` as the "
+                  "first statement of the file."},
+        {"E1300", "E1300: declaration error\n\n"
+                  "A name is declared twice, a constant is reassigned, or a "
+                  "declaration is not allowed here. Rename, remove, or move it."},
+        {"E1400", "E1400: call error\n\n"
+                  "A call has the wrong number of arguments or calls something "
+                  "that is not callable. Check the declaration of the callee."},
+        {"E1500", "E1500: sequence error\n\n"
+                  "An array, slice or string operation is invalid: the indexed "
+                  "value is not a sequence, the index is not an integer, or the "
+                  "bounds are wrong."},
+        {"E1600", "E1600: module or import error\n\n"
+                  "A module alias is unknown, a file import is unsupported, or "
+                  "a C header could not be used. Import a native module or a "
+                  "system C header."},
+        {"E1700", "E1700: control-flow error\n\n"
+                  "`break`, `continue` or `return` appears outside the "
+                  "construct that allows it."},
         {"E1001", "E1001: undefined name\n\n"
                   "A name is used before it is declared. Check the spelling, "
                   "declare it first (`name = value;` or `let name = value;`), "
@@ -99,6 +135,8 @@ int main(int argc, char *argv[]) {
                 .verify = cmd_result.verify,
                 .fix = cmd_result.fix,
                 .json = cmd_result.json,
+                .deny_warnings = cmd_result.deny_warnings,
+                .no_warnings = cmd_result.no_warnings,
             };
             bool build_success = engine_build_file(input_file, cmd_result.path,
                                                    cmd_result.output, &options);

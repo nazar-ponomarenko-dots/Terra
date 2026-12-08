@@ -240,5 +240,16 @@ typedef struct {
     tess_arena arena;
 } tess_program;
 
+/* Machine-applicable source replacement suggested by the compiler. */
+typedef struct {
+    bool valid;
+    unsigned long start;
+    unsigned long end;
+    char replacement[128];
+} tess_fix;
+
 tess_program *tess_parse(const char *src, size_t len, const char *path);
+/* Like tess_parse, and fills `fix` with the first suggested source edit. */
+tess_program *tess_parse_fix(const char *src, size_t len, const char *path,
+                             tess_fix *fix);
 void tess_program_free(tess_program *program);

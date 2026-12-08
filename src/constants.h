@@ -115,6 +115,8 @@ COLOR_BRIGHT_WHITE "Available options" COLOR_RESET "\n"\
 "    --fix                Apply the first suggested source fix and exit\n"\
 "    --explain <code>     Print a longer explanation for a diagnostic code\n"\
 "    --json               Emit diagnostics as machine-readable JSON\n"\
+"    --deny-warnings      Treat warnings as errors\n"\
+"    --no-warnings        Silence warnings\n"\
 "-q, --quiet             Suppress progress messages\n"\
 "    --                  Treat every following argument as a path\n\n"\
 \

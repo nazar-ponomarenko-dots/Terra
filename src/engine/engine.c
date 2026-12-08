@@ -339,19 +339,18 @@ bool engine_build_file(FILE *input_file, const char *input_path,
     /* --fix: apply the first machine-applicable suggestion to the source and
      * stop. It is a repair mode, not a build mode. */
     if (opts.fix) {
-        tess_program *fix_program = tess_parse(buffer, file_size, input_path);
-        if (!fix_program) {
-            cleanup_buffer(buffer);
-            return false;
-        }
         tess_fix fix = {0};
-        bool fix_ok = tess_sema_check_mode_fix(fix_program, buffer, file_size,
-                                               input_path, opts.safe,
-                                               opts.verify, &fix);
-        tess_program_free(fix_program);
-        if (fix_ok) {
-            cleanup_buffer(buffer);
-            return true;
+        tess_program *fix_program =
+            tess_parse_fix(buffer, file_size, input_path, &fix);
+        if (fix_program != NULL) {
+            bool fix_ok = tess_sema_check_mode_fix(
+                fix_program, buffer, file_size, input_path, opts.safe,
+                opts.verify, 1, &fix);
+            tess_program_free(fix_program);
+            if (fix_ok) {
+                cleanup_buffer(buffer);
+                return true;
+            }
         }
         if (!fix.valid) {
             cleanup_buffer(buffer);
@@ -378,8 +377,9 @@ bool engine_build_file(FILE *input_file, const char *input_path,
         return false;
     }
 
+    int warning_level = opts.no_warnings ? 0 : opts.deny_warnings ? 2 : 1;
     if (!tess_sema_check_mode(program, buffer, file_size, input_path,
-                              opts.safe, opts.verify)) {
+                              opts.safe, opts.verify, warning_level)) {
         tess_program_free(program);
         cleanup_buffer(buffer);
         return false;

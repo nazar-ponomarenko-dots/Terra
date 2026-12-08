@@ -64,9 +64,20 @@ bool core_located_add_related(core_located *at, const char *src, size_t srclen,
 char *core_format_block(const char *path, const char *message,
                         const core_located *at);
 
+/* Same, with an explicit severity word (`error`, `warning`). */
+char *core_format_block_kind(const char *path, const char *severity,
+                             const char *message, const core_located *at);
+
 /* Same facts as fields, for `--json`. NULL on allocation failure. */
 core_json_value *core_diagnostics_json(const char *path, const char *message,
                                        const core_located *at);
+core_json_value *core_diagnostics_json_kind(const char *path,
+                                            const char *severity,
+                                            const char *message,
+                                            const core_located *at);
+
+/* Stable numeric code for a diagnostic message, or NULL when it has none. */
+const char *core_diagnostic_code(const char *message);
 
 /* Static hint whose prefix matches `message`, or NULL. */
 const char *core_get_hint(const char *message);
@@ -79,5 +90,8 @@ bool core_diagnostics_json_mode(void);
 void core_diagnostics_write_json(FILE *out, const char *path,
                                  const char *message,
                                  const core_located *at);
+void core_diagnostics_write_json_kind(FILE *out, const char *severity,
+                                      const char *path, const char *message,
+                                      const core_located *at);
 
 #endif /* CORE_DIAGNOSTICS_H */
