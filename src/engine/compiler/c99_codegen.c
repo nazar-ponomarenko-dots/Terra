@@ -791,6 +791,31 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                 }
             } else if (expr->as.call.callee &&
                        expr->as.call.callee->kind == TESS_EXPR_MEMBER) {
+                /* Calls through a module (`@gtk.gtk_window_new(...)`) use the
+                 * signature published by the header import. */
+                tess_expr *callee = expr->as.call.callee;
+                if (callee->as.member.object != NULL &&
+                    callee->as.member.object->kind == TESS_EXPR_MODULE) {
+                    const char *ret =
+                        fn_ret_type_name(gen, callee->as.member.name);
+                    if (ret != NULL) {
+                        if (strcmp(ret, "str") == 0 ||
+                            strcmp(ret, "string") == 0)
+                            return "const char*";
+                        if (strcmp(ret, "slice") == 0 ||
+                            strcmp(ret, "terra_slice") == 0 ||
+                            strncmp(ret, "slice[", 6) == 0)
+                            return "terra_slice";
+                        if (is_pointer_type_name(ret)) return "void*";
+                        if (is_float_type_name(ret)) return float_c_type(ret);
+                        if (is_unsigned_integer_type_name(ret))
+                            return tess_type_to_c(ret);
+                        if (narrow_signed_bounds(ret, &signed_min, &signed_max))
+                            return tess_type_to_c(ret);
+                        if (is_class_name(gen, ret)) return ret;
+                        if (is_record_name(gen, ret)) return ret;
+                    }
+                }
                 /* Builtin string methods have fixed C result types. */
                 const c99_str_method *sm = c99_str_method_lookup(
                     expr->as.call.callee->as.member.name);

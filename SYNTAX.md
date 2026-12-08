@@ -354,16 +354,23 @@ union Register {
 ## Modules, imports and C interop
 
 ```t
-import math;              // Terra module (not implemented yet)
+import math;              // explicit Terra module import (optional for builtins)
 @math.sqrt(16.0);         // module member
 
-import "stdio.h" as stdio; // C header
+@stdio.printf("hi\n");    // @name.member imports name.h lazily
+@gtk.gtk_init(...);       // ... or name/name.h, given the include path
+
+import "stdio.h" as stdio; // explicit C header
 extern fn printf(format: str, ...) -> i32;
 
 link "gtk-3";             // link a native library
 ```
 
-- `@name.member` explicitly means "member of a library/module".
+- `@name.member` explicitly means "member of a library/module". If `name` is
+  not a known module, the compiler looks for `name.h` then `name/name.h` in
+  the include path and imports it on first use, so `@stdio.printf(...)` needs
+  no import line at all. Include directories come from the system defaults,
+  `TERRA_INCLUDE_PATH`, or `--cflags`.
 - Quoted imports are C headers; their prototypes are auto-imported.
 - `link "lib";` passes the library to the C linker in `--compile` mode.
 
@@ -488,6 +495,7 @@ file in `examples/` (31 files) and the unit tests. Legend: ✅ implemented,
 | `[value; count]` | ✅ | count must be an integer literal |
 | `f32` | ✅ | `float` stays 64-bit |
 | `unsafe;` file opt-in | ✅ | must be the first statement |
+| `@name.member` lazy C import | ✅ | tries `name.h`, then `name/name.h` |
 
 ### Examples
 
@@ -548,6 +556,7 @@ The unit tests embed legacy syntax too (bare classes, `: T` returns, `T*`,
 | 37 | File-wide unsafe | `unsafe;` as the first statement of the file |
 | 38 | String iteration | one-character strings, byte by byte |
 | 39 | Raw strings | `r"..."`, no escapes, ends at the next quote |
+| 40 | Lazy C modules | `@name.member` imports `name.h` or `name/name.h` on first use |
 
 ## Open questions
 

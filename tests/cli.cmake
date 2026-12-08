@@ -360,3 +360,13 @@ endif()
 if(NOT dup_err MATCHES "\"related\"" OR NOT dup_err MATCHES "first declared here")
     message(FATAL_ERROR "--json did not include the related declaration:\n${dup_err}")
 endif()
+
+# @name.member imports the matching C header on first use.
+set(lazy_source "${DIAG_DIR}/lazy.t")
+file(WRITE "${lazy_source}" "fn main() { @stdio.printf(\"lazy\\n\"); }\n")
+execute_process(COMMAND "${TERRA}" --check "${lazy_source}"
+    RESULT_VARIABLE lazy_result
+    ERROR_VARIABLE lazy_err)
+if(NOT lazy_result EQUAL 0)
+    message(FATAL_ERROR "lazy @stdio import failed:\n${lazy_err}")
+endif()

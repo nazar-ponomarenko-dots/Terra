@@ -350,6 +350,10 @@ typedef struct {
     /* Context-specific explanation for --why, set right before reporting. */
     bool has_why;
     char why_text[640];
+    /* C headers imported lazily by `@name.member`, appended to the program
+     * afterwards so the generated C includes them. */
+    struct { char *alias; char *path; } lazy_imports[32];
+    size_t lazy_import_count;
 } tess_sema;
 
 static tess_type type_from_name(tess_sema *s, const char *name,
@@ -357,6 +361,9 @@ static tess_type type_from_name(tess_sema *s, const char *name,
 static tess_field *class_find_field(tess_class *cls, const char *name);
 static tess_method *class_find_method(tess_class *cls, const char *name);
 static tess_class *receiver_class(tess_sema *s, tess_expr *obj);
+static bool check_stmt(tess_sema *s, tess_stmt *st);
+static bool ensure_module(tess_sema *s, const char *name, uint32_t start,
+                          uint32_t end);
 static bool check_fn_call(tess_sema *s, tess_expr *callee, size_t argc,
                           tess_expr **args);
 
@@ -1802,29 +1809,18 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
         }
 
         case TESS_EXPR_MODULE: {
-            /* @module — validate that the module name is known */
+            /* @module — resolve it, importing a matching C header lazily. */
             if (e->as.module == NULL) return true;
-            if (module_table_find(&s->modules, e->as.module) == NULL) {
-                char msg[256];
-                snprintf(msg, sizeof msg, "unknown module `%s`", e->as.module);
-                report(s, e->start, e->end, msg);
+            if (!ensure_module(s, e->as.module, e->start, e->end))
                 return false;
-            }
-            
             return true;
         }
 
         case TESS_EXPR_MEMBER: {
             tess_expr *obj = e->as.member.object;
             if (obj != NULL && obj->kind == TESS_EXPR_MODULE) {
-                const char *module = obj->as.module;
-                if (module_table_find(&s->modules, module) == NULL) {
-                    char msg[256];
-                    snprintf(msg, sizeof msg, "unknown module `%s`",
-                             module ? module : "?");
-                    report(s, e->start, e->end, msg);
+                if (!ensure_module(s, obj->as.module, obj->start, obj->end))
                     return false;
-                }
                 return true;
             }
             const char *member = e->as.member.name;
@@ -2723,6 +2719,54 @@ static bool check_fn_call(tess_sema *s, tess_expr *callee, size_t argc,
 /* -------------------------------------------------------------------------
  * Statement checker with enhanced type checking
  * ------------------------------------------------------------------------- */
+
+/* Resolves `@name` by convention: an unknown module is looked up as a C
+ * header (`name.h`, then `name/name.h`) in the include path and imported on
+ * first use. This is what lets `@gtk.gtk_init` work without an import line. */
+static bool ensure_module(tess_sema *s, const char *name, uint32_t start,
+                          uint32_t end) {
+    if (name == NULL) return true;
+    if (module_table_find(&s->modules, name) != NULL) return true;
+
+    char header[512];
+    snprintf(header, sizeof header, "%s.h", name);
+    tess_c_header_status status = tess_c_header_scan(header, &s->header_fns);
+    if (status == TESS_C_HEADER_NOT_FOUND) {
+        snprintf(header, sizeof header, "%s/%s.h", name, name);
+        status = tess_c_header_scan(header, &s->header_fns);
+    }
+    if (status == TESS_C_HEADER_NOT_FOUND || status == TESS_C_HEADER_ERROR) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "unknown module `%s`", name);
+        report_hint(s, start, end, "E1600", msg, NULL);
+        return false;
+    }
+
+    /* Register through the ordinary import path (alias, prototypes, types). */
+    tess_stmt imp = {0};
+    imp.kind = TESS_STMT_IMPORT;
+    imp.start = start;
+    imp.end = end;
+    imp.as.import.module = (char *)"c";
+    imp.as.import.path = header;
+    imp.as.import.alias = (char *)name;
+    if (!check_stmt(s, &imp)) return false;
+
+    /* The generated C must include the header too. */
+    if (s->lazy_import_count <
+        sizeof s->lazy_imports / sizeof s->lazy_imports[0]) {
+        char *alias = tess_arena_strndup(&s->program->arena, name,
+                                         strlen(name));
+        char *path = tess_arena_strndup(&s->program->arena, header,
+                                        strlen(header));
+        if (alias != NULL && path != NULL) {
+            s->lazy_imports[s->lazy_import_count].alias = alias;
+            s->lazy_imports[s->lazy_import_count].path = path;
+            s->lazy_import_count++;
+        }
+    }
+    return true;
+}
 
 static bool check_stmt(tess_sema *s, tess_stmt *st) {
     if (s->failed || st == NULL) return !s->failed;
@@ -4790,6 +4834,30 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
         fix->start = s.fix_start;
         fix->end = s.fix_end;
         memcpy(fix->replacement, s.fix_text, sizeof fix->replacement);
+    }
+
+    if (!s.failed && s.lazy_import_count != 0) {
+        size_t old_count = program->count;
+        tess_stmt **items = tess_arena_alloc(
+            &program->arena,
+            (old_count + s.lazy_import_count) * sizeof *items);
+        if (items != NULL) {
+            if (old_count != 0)
+                memcpy(items, program->items, old_count * sizeof *items);
+            program->items = items;
+            for (size_t i = 0; i < s.lazy_import_count; i++) {
+                tess_stmt *imp =
+                    tess_arena_alloc(&program->arena, sizeof *imp);
+                if (imp == NULL) break;
+                memset(imp, 0, sizeof *imp);
+                imp->kind = TESS_STMT_IMPORT;
+                imp->as.import.module =
+                    tess_arena_strndup(&program->arena, "c", 1);
+                imp->as.import.path = s.lazy_imports[i].path;
+                imp->as.import.alias = s.lazy_imports[i].alias;
+                program->items[program->count++] = imp;
+            }
+        }
     }
 
     bool ok = !s.failed;
