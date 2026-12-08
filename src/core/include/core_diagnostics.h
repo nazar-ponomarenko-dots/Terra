@@ -26,8 +26,9 @@ typedef struct {
     uint32_t line;
     uint32_t col;
     char *snippet;   /* owned: tab-expanded, windowed with a leading U+2026 */
-    char *caret;     /* owned: spaces plus '^' */
+    char *caret;     /* owned: spaces plus '^' under the whole span */
     const char *hint; /* static, or NULL */
+    char *help;      /* owned: concrete suggested fix, or NULL */
     bool windowed;
 } core_located;
 

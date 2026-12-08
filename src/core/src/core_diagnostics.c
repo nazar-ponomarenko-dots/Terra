@@ -544,14 +544,31 @@ core_located *core_locate(const char *src, size_t srclen, core_span span,
 
     if (!snippet) return NULL;
 
-    char *caret = core_alloc(caret_col + 2);
+    /* Underline the whole span, not just its first character. The span is
+     * clamped to this line and to the visible window. */
+    size_t line_start = span.start;
+    while (line_start > 0 && src[line_start - 1] != '\n') line_start--;
+    size_t span_end = span.end > span.start ? span.end : span.start + 1;
+    size_t off_start = span.start - line_start;
+    size_t off_end = span_end > line_start ? span_end - line_start : llen;
+    if (off_end > llen) off_end = llen;
+    size_t caret_width = 0;
+    for (size_t i = 0; i < ncells; i++) {
+        if (cells[i].off >= off_start && cells[i].off < off_end)
+            caret_width += cells[i].width;
+    }
+    if (caret_width == 0) caret_width = 1;
+    if (windowed && caret_col + caret_width > CORE_WINDOW)
+        caret_width = caret_col < CORE_WINDOW ? CORE_WINDOW - caret_col : 1;
+
+    char *caret = core_alloc(caret_col + caret_width + 1);
     if (!caret) {
         core_free(snippet);
         return NULL;
     }
     memset(caret, ' ', caret_col);
-    caret[caret_col] = '^';
-    caret[caret_col + 1] = '\0';
+    memset(caret + caret_col, '^', caret_width);
+    caret[caret_col + caret_width] = '\0';
 
     core_located *at = core_alloc(sizeof(*at));
     if (!at) {
@@ -564,6 +581,7 @@ core_located *core_locate(const char *src, size_t srclen, core_span span,
     at->snippet = snippet;
     at->caret = caret;
     at->hint = core_get_hint(message);
+    at->help = NULL;
     at->windowed = windowed;
     return at;
 }
@@ -572,6 +590,7 @@ void core_located_free(core_located *at) {
     if (!at) return;
     core_free(at->snippet);
     core_free(at->caret);
+    core_free(at->help);
     core_free(at);
 }
 
@@ -615,6 +634,13 @@ char *core_format_block(const char *path, const char *message,
         ok = ok && db_putc(&b, '\n');
     }
 
+    if (at->help) {
+        ok = ok && db_spaces(&b, width + 1);
+        ok = ok && db_puts(&b, "= help: ");
+        ok = ok && db_puts(&b, at->help);
+        ok = ok && db_putc(&b, '\n');
+    }
+
     if (!ok) {
         core_free(b.data);
         return NULL;
@@ -630,9 +656,9 @@ core_json_value *core_diagnostics_json(const char *path, const char *message,
                                        const core_located *at) {
     if (!at) return NULL;
 
-    /* The caret is ASCII spaces plus '^', so its length-1 is the column. */
-    size_t caret_len = strlen(at->caret);
-    uint64_t caret_col = caret_len > 0 ? (uint64_t)(caret_len - 1) : 0;
+    /* The caret is ASCII spaces plus '^'; the reported column is the start
+     * of the span, independent of how wide the underline is. */
+    uint64_t caret_col = at->col > 0 ? (uint64_t)(at->col - 1) : 0;
 
     const char *keys[8] = {"path",   "line",     "column", "message",
                            "excerpt", "caret",    "windowed", "hint"};

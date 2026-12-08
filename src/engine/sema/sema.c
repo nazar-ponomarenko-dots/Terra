@@ -361,6 +361,25 @@ static void report(tess_sema *s, uint32_t start, uint32_t end,
         core_located_free(at);
         return;
     }
+    /* Show the concrete replacement when the checker has one: the span text
+     * and the suggested name, as a `help:` line under the caret. */
+    if (s->has_fix && s->fix_start < s->fix_end && s->fix_end <= s->srclen) {
+        char old_text[64];
+        size_t n = (size_t)(s->fix_end - s->fix_start);
+        if (n > sizeof old_text - 1) n = sizeof old_text - 1;
+        for (size_t i = 0; i < n; i++) {
+            char c = s->src[s->fix_start + i];
+            old_text[i] = (c == '\n' || c == '\t' || c == '\r') ? ' ' : c;
+        }
+        old_text[n] = '\0';
+        char help[256];
+        int hn = snprintf(help, sizeof help, "replace `%s` with `%s`",
+                          old_text, s->fix_text);
+        if (hn > 0 && (size_t)hn < sizeof help) {
+            at->help = core_alloc((size_t)hn + 1);
+            if (at->help != NULL) memcpy(at->help, help, (size_t)hn + 1);
+        }
+    }
     char *block = core_format_block(name, msg, at);
     if (block == NULL) {
         fprintf(stderr, "%s: error: %s\n", name, msg);

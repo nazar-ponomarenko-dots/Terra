@@ -204,6 +204,9 @@ endif()
 if(NOT typo_err MATCHES "E1001" OR NOT typo_err MATCHES "did you mean `count`")
     message(FATAL_ERROR "missing suggestion or code for a misspelled name:\n${typo_err}")
 endif()
+if(NOT typo_err MATCHES "= help: replace `coun` with `count`")
+    message(FATAL_ERROR "missing concrete help line:\n${typo_err}")
+endif()
 
 # --fix rewrites the source with the suggested name.
 set(fix_source "${DIAG_DIR}/fix.t")

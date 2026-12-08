@@ -295,8 +295,10 @@ static void test_diagnostics_caret(void) {
     core_located *at = core_locate(src, strlen(src), (core_span){14, 18}, "unknown function `echo`");
     check(at != NULL && at->col == 15, "caret column");
     if (at) {
-        size_t caret_col = strlen(at->caret) - 1;
+        size_t caret_col = 0;
+        while (at->caret[caret_col] == ' ') caret_col++;
         check(char_at(at->snippet, caret_col) == 'e', "caret points at e");
+        check(strlen(at->caret) - caret_col == 4, "caret spans the whole name");
         check(char_at(src, at->col - 1) == 'e', "source agrees");
     }
     core_located_free(at);
@@ -318,7 +320,8 @@ static void test_diagnostics_utf8_and_tabs(void) {
     core_located *at = core_locate(multi, strlen(multi), (core_span){27, 28}, "expected an expression");
     check(at != NULL, "utf8 located");
     if (at) {
-        size_t caret_col = strlen(at->caret) - 1;
+        size_t caret_col = 0;
+        while (at->caret[caret_col] == ' ') caret_col++;
         check(char_at(at->snippet, caret_col) == ';', "utf8 caret on semicolon");
         check(at->col == 22, "utf8 columns count characters");
     }
