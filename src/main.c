@@ -105,7 +105,9 @@ int main(int argc, char *argv[]) {
             fclose(input_file);
 
             if (!build_success) {
-                ERRLN(TERRA_BUILD_ERROR);
+                /* In --json mode stderr carries only machine-readable
+                 * diagnostics, so the human summary is suppressed. */
+                if (!cmd_result.json) ERRLN(TERRA_BUILD_ERROR);
                 return 1;
             }
 

@@ -583,7 +583,42 @@ core_located *core_locate(const char *src, size_t srclen, core_span span,
     at->hint = core_get_hint(message);
     at->help = NULL;
     at->windowed = windowed;
+    at->has_related = false;
+    at->related.line = 0;
+    at->related.col = 0;
+    at->related.snippet = NULL;
+    at->related.caret = NULL;
+    at->related.label = NULL;
+    at->has_fix = false;
+    at->fix_start = 0;
+    at->fix_end = 0;
+    at->fix_text = NULL;
     return at;
+}
+
+bool core_located_add_related(core_located *at, const char *src, size_t srclen,
+                              core_span span, const char *label) {
+    if (at == NULL || at->has_related) return false;
+    core_located *tmp = core_locate(src, srclen, span, "");
+    if (tmp == NULL) return false;
+    at->related.line = tmp->line;
+    at->related.col = tmp->col;
+    at->related.snippet = tmp->snippet;
+    at->related.caret = tmp->caret;
+    tmp->snippet = NULL;
+    tmp->caret = NULL;
+    if (label != NULL) {
+        size_t n = strlen(label);
+        at->related.label = core_alloc(n + 1);
+        if (at->related.label == NULL) {
+            core_located_free(tmp);
+            return false;
+        }
+        memcpy(at->related.label, label, n + 1);
+    }
+    at->has_related = true;
+    core_located_free(tmp);
+    return true;
 }
 
 void core_located_free(core_located *at) {
@@ -591,6 +626,10 @@ void core_located_free(core_located *at) {
     core_free(at->snippet);
     core_free(at->caret);
     core_free(at->help);
+    core_free(at->related.snippet);
+    core_free(at->related.caret);
+    core_free(at->related.label);
+    core_free(at->fix_text);
     core_free(at);
 }
 
@@ -603,7 +642,10 @@ char *core_format_block(const char *path, const char *message,
     if (!path || !message || !at) return NULL;
 
     size_t width = u32_digits(at->line);
-    size_t line_digits = width;
+    if (at->has_related) {
+        size_t related_width = u32_digits(at->related.line);
+        if (related_width > width) width = related_width;
+    }
     dbuf b = {0};
     bool ok = true;
 
@@ -616,7 +658,24 @@ char *core_format_block(const char *path, const char *message,
     ok = ok && db_puts(&b, message);
     ok = ok && db_putc(&b, '\n');
 
-    ok = ok && db_spaces(&b, width - line_digits);
+    if (at->has_related) {
+        ok = ok && db_spaces(&b, width - u32_digits(at->related.line));
+        ok = ok && db_u32(&b, at->related.line);
+        ok = ok && db_puts(&b, " | ");
+        ok = ok && db_puts(&b, at->related.snippet);
+        ok = ok && db_putc(&b, '\n');
+
+        ok = ok && db_spaces(&b, width);
+        ok = ok && db_puts(&b, " | ");
+        ok = ok && db_puts(&b, at->related.caret);
+        if (at->related.label != NULL) {
+            ok = ok && db_putc(&b, ' ');
+            ok = ok && db_puts(&b, at->related.label);
+        }
+        ok = ok && db_putc(&b, '\n');
+    }
+
+    ok = ok && db_spaces(&b, width - u32_digits(at->line));
     ok = ok && db_u32(&b, at->line);
     ok = ok && db_puts(&b, " | ");
     ok = ok && db_puts(&b, at->snippet);
@@ -660,9 +719,10 @@ core_json_value *core_diagnostics_json(const char *path, const char *message,
      * of the span, independent of how wide the underline is. */
     uint64_t caret_col = at->col > 0 ? (uint64_t)(at->col - 1) : 0;
 
-    const char *keys[8] = {"path",   "line",     "column", "message",
-                           "excerpt", "caret",    "windowed", "hint"};
-    core_json_value *vals[8] = {0};
+    const char *keys[11] = {"path",   "line",     "column", "message",
+                            "excerpt", "caret",   "windowed", "hint",
+                            "help",   "fix",      "related"};
+    core_json_value *vals[11] = {0};
 
     vals[0] = core_json_string(path ? path : "");
     vals[1] = core_json_uint(at->line);
@@ -672,19 +732,51 @@ core_json_value *core_diagnostics_json(const char *path, const char *message,
     vals[5] = core_json_uint(caret_col);
     vals[6] = core_json_bool(at->windowed);
     vals[7] = at->hint ? core_json_string(at->hint) : core_json_null();
+    vals[8] = at->help ? core_json_string(at->help) : core_json_null();
 
-    for (size_t i = 0; i < 8; i++) {
+    if (at->has_fix) {
+        const char *fix_keys[3] = {"start", "end", "replacement"};
+        core_json_value *fix_vals[3] = {
+            core_json_uint(at->fix_start),
+            core_json_uint(at->fix_end),
+            core_json_string(at->fix_text ? at->fix_text : "")
+        };
+        vals[9] = core_json_object(fix_keys, fix_vals, 3);
+        if (vals[9] == NULL) {
+            for (size_t i = 0; i < 3; i++) core_json_free(fix_vals[i]);
+        }
+    } else {
+        vals[9] = core_json_null();
+    }
+
+    if (at->has_related) {
+        const char *rel_keys[3] = {"line", "column", "label"};
+        core_json_value *rel_vals[3] = {
+            core_json_uint(at->related.line),
+            core_json_uint(at->related.col),
+            at->related.label ? core_json_string(at->related.label)
+                              : core_json_null()
+        };
+        vals[10] = core_json_object(rel_keys, rel_vals, 3);
+        if (vals[10] == NULL) {
+            for (size_t i = 0; i < 3; i++) core_json_free(rel_vals[i]);
+        }
+    } else {
+        vals[10] = core_json_null();
+    }
+
+    for (size_t i = 0; i < 11; i++) {
         if (!vals[i]) {
-            for (size_t j = 0; j < 8; j++) {
+            for (size_t j = 0; j < 11; j++) {
                 core_json_free(vals[j]);
             }
             return NULL;
         }
     }
 
-    core_json_value *doc = core_json_object(keys, vals, 8);
+    core_json_value *doc = core_json_object(keys, vals, 11);
     if (!doc) {
-        for (size_t i = 0; i < 8; i++) {
+        for (size_t i = 0; i < 11; i++) {
             core_json_free(vals[i]);
         }
     }

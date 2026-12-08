@@ -306,3 +306,19 @@ if(NOT json_err MATCHES "\"path\"" OR NOT json_err MATCHES "\"message\"" OR
    NOT json_err MATCHES "E1001")
     message(FATAL_ERROR "--json did not emit a structured diagnostic:\n${json_err}")
 endif()
+if(NOT json_err MATCHES "\"fix\"" OR NOT json_err MATCHES "\"replacement\":\"count\"")
+    message(FATAL_ERROR "--json did not include the machine-readable fix:\n${json_err}")
+endif()
+
+# Duplicate declarations point at the first one.
+set(dup_source "${DIAG_DIR}/dup.t")
+file(WRITE "${dup_source}" "fn main() {\n    let x = 1;\n    let x = 2;\n}\n")
+execute_process(COMMAND "${TERRA}" --check --json --quiet "${dup_source}"
+    RESULT_VARIABLE dup_result
+    ERROR_VARIABLE dup_err)
+if(dup_result EQUAL 0)
+    message(FATAL_ERROR "duplicate declaration was accepted")
+endif()
+if(NOT dup_err MATCHES "\"related\"" OR NOT dup_err MATCHES "first declared here")
+    message(FATAL_ERROR "--json did not include the related declaration:\n${dup_err}")
+endif()

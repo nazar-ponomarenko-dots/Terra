@@ -22,6 +22,16 @@ typedef struct {
     uint32_t end;
 } core_span;
 
+/* A second source location tied to the same diagnostic (for example the
+ * first declaration of a duplicated name). */
+typedef struct {
+    uint32_t line;
+    uint32_t col;
+    char *snippet; /* owned */
+    char *caret;   /* owned */
+    char *label;   /* owned: why this location matters */
+} core_related_span;
+
 typedef struct {
     uint32_t line;
     uint32_t col;
@@ -30,6 +40,12 @@ typedef struct {
     const char *hint; /* static, or NULL */
     char *help;      /* owned: concrete suggested fix, or NULL */
     bool windowed;
+    bool has_related;
+    core_related_span related;
+    bool has_fix;
+    uint32_t fix_start;
+    uint32_t fix_end;
+    char *fix_text;  /* owned: replacement for [fix_start, fix_end) */
 } core_located;
 
 /* NULL on allocation failure. Free with core_located_free. srclen must cover
@@ -38,6 +54,11 @@ typedef struct {
 core_located *core_locate(const char *src, size_t srclen, core_span span,
                           const char *message);
 void core_located_free(core_located *at);
+
+/* Attaches a second location with a short label to an existing diagnostic.
+ * Returns false on allocation failure. */
+bool core_located_add_related(core_located *at, const char *src, size_t srclen,
+                              core_span span, const char *label);
 
 /* Human-facing multi-line block. NULL on allocation failure. */
 char *core_format_block(const char *path, const char *message,

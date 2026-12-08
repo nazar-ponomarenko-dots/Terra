@@ -37,6 +37,8 @@ typedef struct {
     const char *array_type;
     bool is_parameter;
     bool is_const;
+    uint32_t start;      /* source span of the declaration, for diagnostics */
+    uint32_t end;
     bool stack_slice;
     bool untrusted_slice;
     sym_kind    kind;
@@ -286,6 +288,8 @@ static bool scope_define(tess_scope *sc, const char *name, sym_kind kind,
             e->array_type = NULL;
             e->is_parameter = false;
             e->is_const = false;
+            e->start = 0;
+            e->end = 0;
             e->stack_slice = false;
             e->untrusted_slice = false;
             e->kind  = kind;
@@ -345,8 +349,9 @@ static tess_class *receiver_class(tess_sema *s, tess_expr *obj);
 static bool check_fn_call(tess_sema *s, tess_expr *callee, size_t argc,
                           tess_expr **args);
 
-static void report(tess_sema *s, uint32_t start, uint32_t end,
-                   const char *msg) {
+static void report_full(tess_sema *s, uint32_t start, uint32_t end,
+                        uint32_t related_start, uint32_t related_end,
+                        const char *related_label, const char *msg) {
     if (s->failed) return;   /* report only the first error */
     s->failed = true;
 
@@ -356,14 +361,15 @@ static void report(tess_sema *s, uint32_t start, uint32_t end,
         fprintf(stderr, "%s: error: %s\n", name, msg);
         return;
     }
-    if (core_diagnostics_json_mode()) {
-        core_diagnostics_write_json(stderr, name, msg, at);
-        core_located_free(at);
-        return;
-    }
     /* Show the concrete replacement when the checker has one: the span text
      * and the suggested name, as a `help:` line under the caret. */
     if (s->has_fix && s->fix_start < s->fix_end && s->fix_end <= s->srclen) {
+        at->has_fix = true;
+        at->fix_start = s->fix_start;
+        at->fix_end = s->fix_end;
+        size_t fn = strlen(s->fix_text);
+        at->fix_text = core_alloc(fn + 1);
+        if (at->fix_text != NULL) memcpy(at->fix_text, s->fix_text, fn + 1);
         char old_text[64];
         size_t n = (size_t)(s->fix_end - s->fix_start);
         if (n > sizeof old_text - 1) n = sizeof old_text - 1;
@@ -380,6 +386,15 @@ static void report(tess_sema *s, uint32_t start, uint32_t end,
             if (at->help != NULL) memcpy(at->help, help, (size_t)hn + 1);
         }
     }
+    if (related_label != NULL && related_start < related_end)
+        (void)core_located_add_related(at, s->src, s->srclen,
+                                       (core_span){related_start, related_end},
+                                       related_label);
+    if (core_diagnostics_json_mode()) {
+        core_diagnostics_write_json(stderr, name, msg, at);
+        core_located_free(at);
+        return;
+    }
     char *block = core_format_block(name, msg, at);
     if (block == NULL) {
         fprintf(stderr, "%s: error: %s\n", name, msg);
@@ -391,6 +406,11 @@ static void report(tess_sema *s, uint32_t start, uint32_t end,
     if (n == 0 || block[n - 1] != '\n') fputc('\n', stderr);
     core_free(block);
     core_located_free(at);
+}
+
+static void report(tess_sema *s, uint32_t start, uint32_t end,
+                   const char *msg) {
+    report_full(s, start, end, 0, 0, NULL, msg);
 }
 
 /* -------------------------------------------------------------------------
@@ -2704,8 +2724,16 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 sym_entry *visible = scope_lookup(s->scope, target->as.ident);
                 if (st->as.assign.declaration) {
                     if (visible != NULL) {
-                        report(s, target->start, target->end,
-                               "variable is already declared");
+                        char msg[256];
+                        snprintf(msg, sizeof msg,
+                                 "variable `%s` is already declared",
+                                 target->as.ident);
+                        if (visible->start < visible->end)
+                            report_full(s, target->start, target->end,
+                                        visible->start, visible->end,
+                                        "first declared here", msg);
+                        else
+                            report(s, target->start, target->end, msg);
                         return false;
                     }
                     if (st->as.assign.is_const && s->scope->parent == NULL &&
@@ -2743,6 +2771,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                                "out of memory while declaring variable");
                         return false;
                     }
+                    scope_lookup_own(s->scope, target->as.ident)->start =
+                        target->start;
+                    scope_lookup_own(s->scope, target->as.ident)->end =
+                        target->end;
                     const char *record_name = st->as.assign.declared_type
                         ? record_type_name(s, st->as.assign.declared_type)
                         : record_name_of_expr(s, value);
@@ -2797,6 +2829,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                                "out of memory while declaring variable");
                         return false;
                     }
+                    scope_lookup_own(s->scope, target->as.ident)->start =
+                        target->start;
+                    scope_lookup_own(s->scope, target->as.ident)->end =
+                        target->end;
                     const char *record_name = record_name_of_expr(s, value);
                     if (record_name != NULL)
                         scope_lookup_own(s->scope, target->as.ident)->record_name = record_name;
