@@ -4262,6 +4262,9 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
     s.srclen = src ? srclen : 0;
     s.path = path ? path : "<input>";
     s.safe_mode = safe_mode;
+    /* A file-level `unsafe;` opt-in makes every statement an unchecked
+     * boundary, exactly like wrapping the file in `unsafe { }`. */
+    if (program->unsafe_all) s.unsafe_depth = 1;
 
     /* Global scope */
     tess_scope global;

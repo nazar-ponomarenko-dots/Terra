@@ -66,6 +66,15 @@ static bool sema_verify_err(const char *src) {
     return ok;
 }
 
+static bool sema_safe_ok(const char *src) {
+    size_t n = strlen(src);
+    tess_program *p = tess_parse(src, n, "<test>");
+    if (p == NULL) return false;
+    bool ok = tess_sema_check_mode(p, src, n, "<test>", true, false);
+    tess_program_free(p);
+    return ok;
+}
+
 /* ---- passing cases ---- */
 
 static void test_hello(void) {
@@ -410,6 +419,12 @@ static void test_new_syntax(void) {
           "repeat literal passes sema");
     check(sema_ok("fn main() { let a: f32 = 1.5; let b: f64 = 2.5; put(a, b); }\n"),
           "f32 and f64 pass sema");
+    check(sema_safe_ok("unsafe;\nfn main() { asm volatile(\"nop\"); }\n"),
+          "a file-level unsafe opt-in allows asm");
+    check(!sema_safe_ok("fn main() { asm volatile(\"nop\"); }\n"),
+          "asm still needs unsafe in --safe");
+    check(!sema_ok("put(1);\nunsafe;\nput(2);\n"),
+          "unsafe; must be the first statement");
 }
 
 static void test_verify_analysis(void) {

@@ -236,6 +236,7 @@ struct tess_expr {
 typedef struct {
     tess_stmt **items;
     size_t count;
+    bool unsafe_all; /* `unsafe;` at the top of the file */
     tess_arena arena;
 } tess_program;
 

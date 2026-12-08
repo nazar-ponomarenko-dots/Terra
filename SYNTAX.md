@@ -344,6 +344,22 @@ unsafe fn raw_copy(dst: *u8, src: *u8, n: int) {
 }
 ```
 
+A file that is native code from top to bottom can opt in once instead of
+wrapping every call:
+
+```t
+unsafe;
+
+import "stdio.h";
+
+fn main() {
+    printf("no per-call unsafe block\n");
+}
+```
+
+`unsafe;` must be the first statement; it makes the whole file an unsafe
+boundary, exactly like wrapping it in `unsafe { }`.
+
 In `--safe` builds, raw pointer operations, native C calls and inline
 assembly must appear inside `unsafe { ... }`. Callers of an `unsafe fn` (or of
 a function containing an unsafe block) must also opt in. Unsafe blocks mark
@@ -434,6 +450,7 @@ file in `examples/` (31 files) and the unit tests. Legend: ✅ implemented,
 | `const NAME = value` | ✅ | immutable; top-level constants are file-scope |
 | `[value; count]` | ✅ | count must be an integer literal |
 | `f32` | ✅ | `float` stays 64-bit |
+| `unsafe;` file opt-in | ✅ | must be the first statement |
 
 ### Examples
 
@@ -491,6 +508,7 @@ The unit tests embed legacy syntax too (bare classes, `: T` returns, `T*`,
 | 34 | Constants | `const NAME = value`; immutable, top-level needs a constant initializer |
 | 35 | Repeat literal | `[value; count]` |
 | 36 | Default float | `float` is 64-bit; `f32` is the 32-bit C float |
+| 37 | File-wide unsafe | `unsafe;` as the first statement of the file |
 
 ## Open questions
 

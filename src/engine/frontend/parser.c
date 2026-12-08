@@ -2217,6 +2217,21 @@ tess_program *tess_parse(const char *src, size_t len, const char *path) {
     /* Top-level dispatch is explicit because class declarations, imports and
      * functions have dedicated syntax that is not a regular statement. */
     while (p.cur.kind != TESS_TOK_EOF) {
+        /* `unsafe;` as the first statement marks the whole file as an
+         * unchecked boundary: in --safe builds, native calls, raw pointers
+         * and asm no longer need a per-call `unsafe { }` block. */
+        if (p.cur.kind == TESS_TOK_KW_UNSAFE && p.next.kind == TESS_TOK_SEMI) {
+            if (items.count != 0 || program->unsafe_all) {
+                fail_at(&p, "`unsafe;` must appear once, before any declaration",
+                        p.cur.start, p.cur.end);
+                parser_recover(&p, false);
+                continue;
+            }
+            advance(&p);
+            advance(&p);
+            program->unsafe_all = true;
+            continue;
+        }
         tess_stmt *stmt = NULL;
         if (p.cur.kind == TESS_TOK_KW_IMPORT) {
             stmt = parse_import(&p);
