@@ -999,8 +999,53 @@ static void forget_var_class(c99_codegen *gen, const char *name) {
     }
 }
 
-static bool is_class_name(c99_codegen *gen, const char *name) {
-    if (!gen || !gen->program || !name) return false;
+/* The tracked-variable table is restored at scope boundaries by truncating it
+ * back to a saved length. That only works if entries are never reordered, but
+ * forget_var_class swap-removes. A snapshot keeps the restore exact. */
+typedef struct {
+    char **names;
+    char **classes;
+    char **elements;
+    size_t count;
+} var_snapshot;
+
+static var_snapshot snapshot_vars(c99_codegen *gen) {
+    var_snapshot snap = {0};
+    snap.count = gen->var_count;
+    if (snap.count == 0) return snap;
+    snap.names = malloc(snap.count * sizeof(char *));
+    snap.classes = malloc(snap.count * sizeof(char *));
+    snap.elements = malloc(snap.count * sizeof(char *));
+    if (snap.names == NULL || snap.classes == NULL || snap.elements == NULL) {
+        free(snap.names);
+        free(snap.classes);
+        free(snap.elements);
+        snap.names = snap.classes = snap.elements = NULL;
+        return snap;
+    }
+    memcpy(snap.names, gen->var_names, snap.count * sizeof(char *));
+    memcpy(snap.classes, gen->var_classes, snap.count * sizeof(char *));
+    memcpy(snap.elements, gen->var_element_types, snap.count * sizeof(char *));
+    return snap;
+}
+
+static void restore_vars(c99_codegen *gen, var_snapshot snap) {
+    if (snap.names != NULL && snap.count <= gen->var_cap) {
+        memcpy(gen->var_names, snap.names, snap.count * sizeof(char *));
+        memcpy(gen->var_classes, snap.classes, snap.count * sizeof(char *));
+        memcpy(gen->var_element_types, snap.elements,
+               snap.count * sizeof(char *));
+        gen->var_count = snap.count;
+    }
+}
+
+static void free_var_snapshot(var_snapshot snap) {
+    free(snap.names);
+    free(snap.classes);
+    free(snap.elements);
+}
+
+static bool is_class_name(c99_codegen *gen, const char *name) {    if (!gen || !gen->program || !name) return false;
     for (size_t i = 0; i < gen->program->count; i++) {
         tess_stmt *st = gen->program->items[i];
         if (st && st->kind == TESS_STMT_CLASS && st->as.class_decl &&
@@ -3271,7 +3316,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
         
         case TESS_STMT_WHILE: {
             size_t saved_declared = gen->declared_count;
-            size_t saved_vars = gen->var_count;
+            var_snapshot saved = snapshot_vars(gen);
             append_indent(gen);
             append_str(gen, "while (");
             c99_codegen_expr(gen, stmt->as.while_stmt.cond);
@@ -3279,7 +3324,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             gen->indent_level++;
             c99_codegen_body(gen, stmt->as.while_stmt.body);
             gen->declared_count = saved_declared;
-            gen->var_count = saved_vars;
+            restore_vars(gen, saved);
+            free_var_snapshot(saved);
             gen->indent_level--;
             append_indent(gen);
             append_str(gen, "}\n");
@@ -3296,7 +3342,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                                   is_class_name(gen, element);
                 bool fixed = object_is_fixed_array(gen, iterable);
                 size_t saved_declared = gen->declared_count;
-                size_t saved_vars = gen->var_count;
+                var_snapshot saved = snapshot_vars(gen);
                 char value_type[160];
                 snprintf(value_type, sizeof value_type, "%s%s", element_c,
                          elem_class ? "*" : "");
@@ -3335,7 +3381,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 mark_declared_var(gen, stmt->as.for_stmt.foreach_var);
                 c99_codegen_body(gen, stmt->as.for_stmt.body);
                 gen->declared_count = saved_declared;
-                gen->var_count = saved_vars;
+                restore_vars(gen, saved);
+            free_var_snapshot(saved);
                 gen->indent_level--;
                 append_indent(gen);
                 append_str(gen, "}\n");
@@ -3347,7 +3394,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 break;
             }
             size_t saved_declared = gen->declared_count;
-            size_t saved_vars = gen->var_count;
+            var_snapshot saved = snapshot_vars(gen);
             append_indent(gen);
             append_str(gen, "{\n");
             gen->indent_level++;
@@ -3368,7 +3415,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             gen->indent_level++;
             c99_codegen_body(gen, stmt->as.for_stmt.body);
             gen->declared_count = saved_declared;
-            gen->var_count = saved_vars;
+            restore_vars(gen, saved);
+            free_var_snapshot(saved);
             gen->indent_level--;
             append_indent(gen);
             append_str(gen, "}\n");
@@ -3520,6 +3568,39 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
     gen->indent_level++;
     append_indent(gen);
     append_str(gen, "(void)self;\n");
+
+    /* Track parameter types exactly like free-function parameters: method
+     * arguments are ordinary locals once inside the body, and slice indexing
+     * needs to know the parameter is a terra_slice. */
+    for (size_t i = 0; i < method->param_count; i++) {
+        tess_param *param = &method->params[i];
+        if (param->name == NULL) continue;
+        mark_declared_var(gen, param->name);
+        if (param->type == NULL) continue;
+        if (strcmp(param->type, "str") == 0 ||
+            strcmp(param->type, "string") == 0)
+            record_var_class(gen, param->name, "str");
+        if (is_float_type_name(param->type)) {
+            record_var_class(gen, param->name, "float");
+        } else if (param->type != NULL) {
+            const char *min_value, *max_value;
+            if (narrow_signed_bounds(param->type, &min_value, &max_value))
+                record_var_class(gen, param->name, param->type);
+            else if (is_unsigned_integer_type_name(param->type))
+                record_var_class(gen, param->name, param->type);
+        }
+        if (is_record_name(gen, param->type))
+            record_var_class(gen, param->name, param->type);
+        if (strcmp(param->type, "slice") == 0 ||
+            strcmp(param->type, "terra_slice") == 0 ||
+            strncmp(param->type, "slice[", 6) == 0)
+            record_var_element(gen, param->name, "terra_slice",
+                               slice_element_decl_type(param->type));
+        else if (strchr(param->type, '*') != NULL)
+            record_var_element(gen, param->name, "ptr", param->type);
+        else if (strchr(param->type, '[') != NULL)
+            record_var_element(gen, param->name, "ptr", param->type);
+    }
     
     // Generate method body
     if (method->body && method->body->kind != TESS_STMT_EMPTY) {
