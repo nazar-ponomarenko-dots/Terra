@@ -4,11 +4,37 @@ Terra aims for source code that is easy to scan, safe by default, and useful
 for general application development. These are design goals, not claims about
 the current prototype.
 
+## Purpose
+
+Terra is a readable systems language: C's reach, Python's ease, Rust's and
+Zig's honesty about safety, with fewer concepts to learn.
+
+It is for:
+
+- beginners learning systems programming without starting from C's footguns;
+- Python users who need native calls, real memory or a compiled binary
+  without Rust's ownership wall;
+- teachers who want safety to be visible and explainable;
+- anyone writing small native tools that touch libc or a C library;
+- people who simply want a language that reads well.
+
+Why it exists: Python is easy but not systems-level, C is systems-level but
+unsafe and legacy-heavy, Rust and Zig are both but demand a lot up front.
+Terra takes C's capabilities, Python's ergonomics and Rust/Zig's honesty,
+while keeping the number of mandatory concepts low. Safety is a checked
+subset (`--safe`, `--verify`, explicit `unsafe`), not a type-system proof
+burden. It is also meant to teach: the concepts it shows transfer to C, Rust
+and Go.
+
+What Terra does not try to be: a replacement for C++ or Rust in large
+projects, a compiler-speed benchmark, or an ecosystem in its first years.
+The niche is narrow and honest: the first systems language you can stay with.
+
 ## Readability
 
 - Prefer explicit declarations: `class`, `fn`, and `let`.
-- Use `->` for a function return type and omit parentheses around `if` and
-  `while` conditions.
+- Use `->` for a function return type. Parentheses around `if` and `while`
+  conditions are the preferred spelling; the bare form keeps parsing.
 - Keep one conventional spelling for each operation. Older spellings remain
   accepted while the language is experimental, but new examples should use the
   preferred form.
