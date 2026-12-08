@@ -1738,10 +1738,14 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                 for (size_t i = 0; i < record->field_count; i++)
                     if (strcmp(record->fields[i].name, member) == 0) found = true;
                 if (!found) {
+                    suggest_best hint = { member, NULL, SIZE_MAX };
+                    for (size_t i = 0; i < record->field_count; i++)
+                        suggest_try(&hint, record->fields[i].name);
                     char msg[256];
-                    snprintf(msg, sizeof msg, "struct or union `%s` has no field `%s`",
+                    snprintf(msg, sizeof msg,
+                             "struct or union `%s` has no field `%s`",
                              record->name, member);
-                    report(s, e->start, e->end, msg);
+                    report_hint(s, e->start, e->end, NULL, msg, hint.best);
                     return false;
                 }
             }
@@ -1840,7 +1844,13 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                 }
             }
             if (record == NULL) {
-                report(s, e->start, e->end, "record initializer names an unknown struct or union");
+                char msg[256];
+                snprintf(msg, sizeof msg,
+                         "record initializer names an unknown struct or union `%s`",
+                         e->as.record_init.type_name
+                             ? e->as.record_init.type_name : "?");
+                report_hint(s, e->start, e->end, NULL, msg,
+                            suggest_type(s, e->as.record_init.type_name));
                 return false;
             }
             if (record->is_union && e->as.record_init.count > 1) {
@@ -1853,7 +1863,16 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     if (strcmp(record->fields[j].name, e->as.record_init.names[i]) == 0)
                         field = &record->fields[j];
                 if (field == NULL) {
-                    report(s, e->start, e->end, "initializer names an unknown record field");
+                    suggest_best hint = {
+                        e->as.record_init.names[i], NULL, SIZE_MAX
+                    };
+                    for (size_t j = 0; j < record->field_count; j++)
+                        suggest_try(&hint, record->fields[j].name);
+                    char msg[256];
+                    snprintf(msg, sizeof msg,
+                             "initializer names an unknown field `%s` of `%s`",
+                             e->as.record_init.names[i], record->name);
+                    report_hint(s, e->start, e->end, NULL, msg, hint.best);
                     return false;
                 }
                 for (size_t j = 0; j < i; j++) {
@@ -2491,8 +2510,16 @@ static bool check_fn_call(tess_sema *s, tess_expr *callee, size_t argc,
     }
     if ((!fn->variadic && fn->param_count != argc) ||
         (fn->variadic && argc < fn->param_count)) {
-        report(s, callee->start, callee->end,
-               "wrong number of arguments to function");
+        char msg[256];
+        if (fn->variadic)
+            snprintf(msg, sizeof msg,
+                     "`%s` expects at least %zu argument%s, got %zu", name,
+                     fn->param_count, fn->param_count == 1 ? "" : "s", argc);
+        else
+            snprintf(msg, sizeof msg, "`%s` expects %zu argument%s, got %zu",
+                     name, fn->param_count,
+                     fn->param_count == 1 ? "" : "s", argc);
+        report(s, callee->start, callee->end, msg);
         return false;
     }
     /* Argument types are validated against the declared parameter types. */

@@ -266,6 +266,31 @@ if(explain_result EQUAL 0)
     message(FATAL_ERROR "--explain accepted an unknown code")
 endif()
 
+# Record-field typos and argument counts get concrete help too.
+set(field_source "${DIAG_DIR}/field.t")
+file(WRITE "${field_source}" "struct P { x: int; }\nfn main() { let p = P { y: 1 }; }\n")
+execute_process(COMMAND "${TERRA}" --check "${field_source}"
+    RESULT_VARIABLE field_result
+    ERROR_VARIABLE field_err)
+if(field_result EQUAL 0)
+    message(FATAL_ERROR "unknown record field was accepted")
+endif()
+if(NOT field_err MATCHES "did you mean `x`")
+    message(FATAL_ERROR "record field typo got no suggestion:\n${field_err}")
+endif()
+
+set(arg_source "${DIAG_DIR}/args.t")
+file(WRITE "${arg_source}" "fn add(a: int, b: int) -> int { return a + b; }\nfn main() { add(1); }\n")
+execute_process(COMMAND "${TERRA}" --check "${arg_source}"
+    RESULT_VARIABLE arg_result
+    ERROR_VARIABLE arg_err)
+if(arg_result EQUAL 0)
+    message(FATAL_ERROR "wrong argument count was accepted")
+endif()
+if(NOT arg_err MATCHES "expects 2 arguments, got 1")
+    message(FATAL_ERROR "argument count error lacks detail:\n${arg_err}")
+endif()
+
 # --json emits one machine-readable object per diagnostic on stderr.
 execute_process(COMMAND "${TERRA}" --check --json --quiet "${typo_source}"
     RESULT_VARIABLE json_result
