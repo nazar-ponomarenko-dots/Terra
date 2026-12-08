@@ -16,7 +16,7 @@ static const char *const known_options[] = {
     "-h", "--help", "-v", "--version", "-c", "--check", "--stdout",
     "--compile", "--freestanding", "-b", "--build", "-o", "--output",
     "--cc", "--target", "--quiet", "--verify", "--fix", "--explain", "--json",
-    "--deny-warnings", "--no-warnings", "--", NULL
+    "--deny-warnings", "--no-warnings", "--why", "--", NULL
 };
 
 /* Consume the value of an option given in the separated form. Values
@@ -77,6 +77,7 @@ cmd_data parse_cmd(int argc, char* argv[]) {
     data.json = false;
     data.deny_warnings = false;
     data.no_warnings = false;
+    data.why = false;
     data.quiet = false;
 
     if (argc <= 1) {
@@ -154,6 +155,10 @@ cmd_data parse_cmd(int argc, char* argv[]) {
             }
             if (strcmp(arg, "--no-warnings") == 0) {
                 data.no_warnings = true;
+                continue;
+            }
+            if (strcmp(arg, "--why") == 0) {
+                data.why = true;
                 continue;
             }
             if (strcmp(arg, "--explain") == 0) {
@@ -274,7 +279,7 @@ cmd_data parse_cmd(int argc, char* argv[]) {
     } else if (data.check_only || data.output != NULL || data.to_stdout ||
                data.compile || data.c_compiler != NULL || data.target_triple != NULL ||
                data.freestanding || data.safe || data.verify || data.fix ||
-               data.deny_warnings || data.no_warnings) {
+               data.deny_warnings || data.no_warnings || data.why) {
         ERRLN(ERR_BUILD_FILE_NOT_SPECIFIED);
         set_error(&data);
     } else {

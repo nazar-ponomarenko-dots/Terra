@@ -361,7 +361,16 @@ static void report_full(tess_sema *s, uint32_t start, uint32_t end,
 
     /* Attach the stable code for this kind of message, if it has one. */
     char code_buf[640];
+    char code_storage[8];
     const char *code = core_diagnostic_code(msg);
+    const char *explain_code = code;
+    if (explain_code == NULL && msg[0] == 'E' && msg[1] >= '0' &&
+        msg[1] <= '9' && msg[2] >= '0' && msg[2] <= '9' && msg[3] >= '0' &&
+        msg[3] <= '9' && msg[4] >= '0' && msg[4] <= '9' && msg[5] == ':') {
+        memcpy(code_storage, msg, 5);
+        code_storage[5] = '\0';
+        explain_code = code_storage;
+    }
     if (code != NULL) {
         snprintf(code_buf, sizeof code_buf, "%s: %s", code, msg);
         msg = code_buf;
@@ -417,6 +426,7 @@ static void report_full(tess_sema *s, uint32_t start, uint32_t end,
     size_t n = strlen(block);
     if (n == 0 || block[n - 1] != '\n') fputc('\n', stderr);
     core_free(block);
+    core_diagnostics_extra(stderr, explain_code);
     core_located_free(at);
 }
 

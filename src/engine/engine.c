@@ -295,6 +295,7 @@ bool engine_build_file(FILE *input_file, const char *input_path,
         opts = *options;
     }
     core_diagnostics_set_json(opts.json);
+    core_diagnostics_set_explain(opts.why);
 
     if (!input_file) {
         ERRLN(TERRA_ACCESS_ERROR);

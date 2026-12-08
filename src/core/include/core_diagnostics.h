@@ -79,6 +79,17 @@ core_json_value *core_diagnostics_json_kind(const char *path,
 /* Stable numeric code for a diagnostic message, or NULL when it has none. */
 const char *core_diagnostic_code(const char *message);
 
+/* Long-form documentation for a diagnostic code, or NULL. */
+const char *core_diagnostic_explanation(const char *code);
+
+/* Global switch for `--why`: print explanations inline with diagnostics. */
+void core_diagnostics_set_explain(bool enabled);
+bool core_diagnostics_explain_mode(void);
+
+/* After a diagnostic was printed: the full explanation in --why mode, or a
+ * one-line pointer to --why otherwise. Does nothing for unknown codes. */
+void core_diagnostics_extra(FILE *out, const char *code);
+
 /* Static hint whose prefix matches `message`, or NULL. */
 const char *core_get_hint(const char *message);
 

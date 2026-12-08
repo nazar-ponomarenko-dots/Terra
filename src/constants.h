@@ -117,6 +117,8 @@ COLOR_BRIGHT_WHITE "Available options" COLOR_RESET "\n"\
 "    --json               Emit diagnostics as machine-readable JSON\n"\
 "    --deny-warnings      Treat warnings as errors\n"\
 "    --no-warnings        Silence warnings\n"\
+"    --why                Explain each diagnostic: what happened, why the\n"\
+"                         language works that way, and what to do\n"\
 "-q, --quiet             Suppress progress messages\n"\
 "    --                  Treat every following argument as a path\n\n"\
 \

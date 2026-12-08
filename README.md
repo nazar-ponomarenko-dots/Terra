@@ -188,6 +188,7 @@ rm -rf bin/ build/
 | | `--json` | Emit diagnostics as machine-readable JSON on stderr |
 | | `--deny-warnings` | Treat warnings as errors |
 | | `--no-warnings` | Silence warnings |
+| | `--why` | Explain each diagnostic in full: what happened, why, and what to do |
 | `-q` | `--quiet` | Suppress progress messages |
 | | `--` | Treat all following arguments as paths |
 

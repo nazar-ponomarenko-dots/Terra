@@ -27,6 +27,7 @@ typedef struct {
     bool json;        /* --json: machine-readable diagnostics            */
     bool deny_warnings; /* --deny-warnings: warnings fail the build       */
     bool no_warnings;   /* --no-warnings: silence warnings                */
+    bool why;           /* --why: explain each diagnostic in full        */
     bool quiet;       /* -q/--quiet: suppress progress messages          */
 } cmd_data;
 

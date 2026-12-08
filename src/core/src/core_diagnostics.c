@@ -10,6 +10,136 @@ static bool json_mode;
 void core_diagnostics_set_json(bool enabled) { json_mode = enabled; }
 bool core_diagnostics_json_mode(void) { return json_mode; }
 
+/* ------------------------------------------------------------------------- */
+/* Long-form explanations                                                     */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    const char *code;
+    const char *text;
+} diagnostic_doc;
+
+static const diagnostic_doc diagnostic_docs[] = {
+    {"E0001", "E0001: lexical error\n\n"
+              "The source text could not be split into tokens: an "
+              "unterminated string or comment, an unknown escape, or a "
+              "malformed numeric literal. The lexer is the first stage of the "
+              "compiler and knows nothing about meaning, so it can only point "
+              "at the text itself. Fix the text at the caret."},
+    {"E0002", "E0002: syntax error\n\n"
+              "The parser reads tokens left to right and expects a particular "
+              "shape at each point (a name after `fn`, a `;` after a "
+              "statement, a `)` after a condition). The token at the caret "
+              "does not fit that shape. Check the construct around the caret: "
+              "a name, type, operator or closing delimiter is usually "
+              "missing."},
+    {"E0003", "E0003: resource limit\n\n"
+              "The input is too large or too deeply nested, or memory ran "
+              "out. These limits exist so a pathological input cannot crash "
+              "the compiler. Split the program or reduce the nesting."},
+    {"E1100", "E1100: type error\n\n"
+              "Every value has a type, and each operation accepts only some "
+              "of them. Terra checks types before generating C so the C "
+              "compiler never has to guess. Convert explicitly with "
+              "`int(...)`, `float(...)` or `str(...)`, or use a boolean "
+              "comparison such as `x != 0`."},
+    {"E1200", "E1200: unchecked operation\n\n"
+              "Raw pointers, native C calls and asm bypass the checks that "
+              "make `--safe` meaningful: the compiler cannot prove their "
+              "arguments. The `unsafe` marker makes that responsibility "
+              "visible instead of hiding it. Put them inside "
+              "`unsafe { ... }`, or write `unsafe;` as the first statement of "
+              "the file."},
+    {"E1300", "E1300: declaration error\n\n"
+              "A name is declared twice, a constant is reassigned, or a "
+              "declaration is not allowed here. Names must be unique in their "
+              "scope so a reference is never ambiguous. Rename, remove, or "
+              "move the declaration."},
+    {"E1400", "E1400: call error\n\n"
+              "A call has the wrong number of arguments or calls something "
+              "that is not callable. The compiler checks calls against the "
+              "declaration, so check the callee's parameter list."},
+    {"E1500", "E1500: sequence error\n\n"
+              "An array, slice or string operation is invalid: the indexed "
+              "value is not a sequence, the index is not an integer, or the "
+              "bounds are wrong. Sequences carry a length, and an index must "
+              "fall inside it."},
+    {"E1600", "E1600: module or import error\n\n"
+              "A module alias is unknown, a file import is unsupported, or a "
+              "C header could not be used. Import a native module or a "
+              "system C header before referring to its members."},
+    {"E1700", "E1700: control-flow error\n\n"
+              "`break`, `continue` or `return` appears outside the construct "
+              "that allows it. Each one transfers control to an enclosing "
+              "loop or function, so it needs one."},
+    {"E1001", "E1001: undefined name\n\n"
+              "A name is used before it is declared. The compiler resolves "
+              "names from the innermost scope outwards; if nothing matches, "
+              "the name does not exist yet. Check the spelling, declare it "
+              "first (`name = value;` or `let name = value;`), or import the "
+              "module that provides it. `terra --fix <file>` applies the "
+              "suggested replacement when the name is a misspelling."},
+    {"E1002", "E1002: undefined function\n\n"
+              "The called function is not declared. Functions must be defined "
+              "with `fn` or imported from a C header before they are called. "
+              "Check the spelling; `terra --fix <file>` applies the suggested "
+              "name."},
+    {"E1003", "E1003: unknown class member\n\n"
+              "The field or method does not exist on this class. A class is a"
+              " fixed set of fields and methods, so the member must be "
+              "declared in the class body. Check the class declaration or the "
+              "spelling of the member."},
+    {"E1004", "E1004: unknown string method\n\n"
+              "String methods are built into the language rather than looked "
+              "up at runtime. See the list in the README or "
+              "`examples/string_methods.t` for the supported names."},
+    {"E1005", "E1005: unknown type\n\n"
+              "The type name is not a primitive, a declared class, or a "
+              "record. Types must be declared before they are used, so "
+              "declare the type first or fix the spelling."},
+    {"E1006", "E1006: unknown C module member\n\n"
+              "The C module does not expose this function. Either the header "
+              "was not imported, the header does not declare it, or it is "
+              "macro-generated (declare it with `extern fn`)."},
+    {"E2001", "E2001: index is always out of bounds\n\n"
+              "`--verify` tracks the possible value ranges of every integer "
+              "and proved that every possible index is outside the sequence. "
+              "This is reported by `--verify` and is always a bug."},
+    {"E2002", "E2002: division by zero\n\n"
+              "The divisor is provably zero on every path. Integer division "
+              "by zero is undefined in C, so the compiler rejects it instead "
+              "of generating code that could crash."},
+    {"E2003", "E2003: shift count out of range\n\n"
+              "Shifting by a negative amount or by the width of the type or "
+              "more is undefined behaviour in C."},
+};
+
+const char *core_diagnostic_explanation(const char *code) {
+    if (code == NULL) return NULL;
+    for (size_t i = 0; i < sizeof diagnostic_docs / sizeof diagnostic_docs[0];
+         i++)
+        if (strcmp(diagnostic_docs[i].code, code) == 0)
+            return diagnostic_docs[i].text;
+    return NULL;
+}
+
+static bool explain_mode;
+
+void core_diagnostics_set_explain(bool enabled) { explain_mode = enabled; }
+bool core_diagnostics_explain_mode(void) { return explain_mode; }
+
+void core_diagnostics_extra(FILE *out, const char *code) {
+    if (out == NULL || code == NULL || json_mode) return;
+    const char *text = core_diagnostic_explanation(code);
+    if (text == NULL) return;
+    if (explain_mode) {
+        fprintf(out, "\n--- why this is an error (%s) ---\n%s\n", code, text);
+    } else {
+        fprintf(out,
+                "hint: re-run with `--why` for a full explanation.\n");
+    }
+}
+
 void core_diagnostics_write_json(FILE *out, const char *path,
                                  const char *message,
                                  const core_located *at) {

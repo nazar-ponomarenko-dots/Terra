@@ -207,6 +207,31 @@ endif()
 if(NOT typo_err MATCHES "= help: replace `coun` with `count`")
     message(FATAL_ERROR "missing concrete help line:\n${typo_err}")
 endif()
+if(NOT typo_err MATCHES "re-run with `--why`")
+    message(FATAL_ERROR "missing pointer to --why:\n${typo_err}")
+endif()
+
+# --why repeats the message with the full explanation.
+execute_process(COMMAND "${TERRA}" --check --why "${typo_source}"
+    RESULT_VARIABLE why_result
+    ERROR_VARIABLE why_err)
+if(why_result EQUAL 0)
+    message(FATAL_ERROR "--why accepted the broken program")
+endif()
+if(NOT why_err MATCHES "why this is an error" OR NOT why_err MATCHES "E1001")
+    message(FATAL_ERROR "--why printed no explanation:\n${why_err}")
+endif()
+
+# --why must not leak human text into --json output.
+execute_process(COMMAND "${TERRA}" --check --why --json --quiet "${typo_source}"
+    RESULT_VARIABLE why_json_result
+    ERROR_VARIABLE why_json_err)
+if(why_json_result EQUAL 0)
+    message(FATAL_ERROR "--why --json accepted the broken program")
+endif()
+if(why_json_err MATCHES "why this is an error")
+    message(FATAL_ERROR "explanation leaked into --json:\n${why_json_err}")
+endif()
 
 # --fix rewrites the source with the suggested name.
 set(fix_source "${DIAG_DIR}/fix.t")

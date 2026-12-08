@@ -2183,7 +2183,17 @@ static void report_error(const char *src, size_t srclen, const char *path,
                          uint32_t start, uint32_t end, const char *message,
                          const char *help) {
     char code_buf[640];
+    char code_storage[8];
     const char *code = core_diagnostic_code(message);
+    const char *explain_code = code;
+    if (explain_code == NULL && message[0] == 'E' && message[1] >= '0' &&
+        message[1] <= '9' && message[2] >= '0' && message[2] <= '9' &&
+        message[3] >= '0' && message[3] <= '9' && message[4] >= '0' &&
+        message[4] <= '9' && message[5] == ':') {
+        memcpy(code_storage, message, 5);
+        code_storage[5] = '\0';
+        explain_code = code_storage;
+    }
     if (code != NULL) {
         snprintf(code_buf, sizeof code_buf, "%s: %s", code, message);
         message = code_buf;
@@ -2216,6 +2226,7 @@ static void report_error(const char *src, size_t srclen, const char *path,
         fputc('\n', stderr);
     }
     core_free(block);
+    core_diagnostics_extra(stderr, explain_code);
     core_located_free(at);
 }
 
