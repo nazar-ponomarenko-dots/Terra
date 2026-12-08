@@ -233,6 +233,19 @@ if(why_json_err MATCHES "why this is an error")
     message(FATAL_ERROR "explanation leaked into --json:\n${why_json_err}")
 endif()
 
+# --why uses the specific facts of this error, not only the generic code text.
+set(type_source "${DIAG_DIR}/type.t")
+file(WRITE "${type_source}" "fn main() { let s = \"a\"; let n: int = s; }\n")
+execute_process(COMMAND "${TERRA}" --check --why "${type_source}"
+    RESULT_VARIABLE type_result
+    ERROR_VARIABLE type_err)
+if(type_result EQUAL 0)
+    message(FATAL_ERROR "type mismatch was accepted")
+endif()
+if(NOT type_err MATCHES "Terra never converts between types silently")
+    message(FATAL_ERROR "missing context-specific explanation:\n${type_err}")
+endif()
+
 # --fix rewrites the source with the suggested name.
 set(fix_source "${DIAG_DIR}/fix.t")
 file(WRITE "${fix_source}" "fn main() { let count = 5; put(coun); }\n")

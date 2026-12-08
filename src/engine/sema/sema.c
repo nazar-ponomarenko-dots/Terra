@@ -343,6 +343,9 @@ typedef struct {
     uint32_t fix_start;
     uint32_t fix_end;
     char fix_text[128];
+    /* Context-specific explanation for --why, set right before reporting. */
+    bool has_why;
+    char why_text[640];
 } tess_sema;
 
 static tess_type type_from_name(tess_sema *s, const char *name,
@@ -426,13 +429,34 @@ static void report_full(tess_sema *s, uint32_t start, uint32_t end,
     size_t n = strlen(block);
     if (n == 0 || block[n - 1] != '\n') fputc('\n', stderr);
     core_free(block);
-    core_diagnostics_extra(stderr, explain_code);
+    if (s->has_why) {
+        if (core_diagnostics_explain_mode())
+            fprintf(stderr, "\n--- why this is an error (%s) ---\n%s\n",
+                    explain_code != NULL ? explain_code : "?",
+                    s->why_text);
+        else
+            fprintf(stderr,
+                   "hint: re-run with `--why` for a full explanation.\n");
+        s->has_why = false;
+    } else {
+        core_diagnostics_extra(stderr, explain_code);
+    }
     core_located_free(at);
 }
 
 static void report(tess_sema *s, uint32_t start, uint32_t end,
                    const char *msg) {
     report_full(s, start, end, 0, 0, NULL, msg);
+}
+
+/* Like report, but --why prints `why` instead of the generic code text. */
+static void report_why(tess_sema *s, uint32_t start, uint32_t end,
+                       const char *why, const char *msg) {
+    if (why != NULL && why[0] != '\0' && !s->failed) {
+        snprintf(s->why_text, sizeof s->why_text, "%s", why);
+        s->has_why = true;
+    }
+    report(s, start, end, msg);
 }
 
 /* A non-fatal diagnostic. At warning level 2 it is promoted to an error, so
@@ -1548,6 +1572,25 @@ static const char *conversion_hint(tess_type from, tess_type to) {
     return NULL;
 }
 
+/* Context-specific explanation for a type mismatch, used by --why. */
+static void format_conversion_why(char *buf, size_t cap, tess_type from,
+                                  tess_type to) {
+    const char *hint = conversion_hint(from, to);
+    if (hint == NULL) {
+        buf[0] = '\0';
+        return;
+    }
+    snprintf(buf, cap,
+             "The value has type %s but the target expects %s. Terra never "
+             "converts between types silently: the conversion must be written "
+             "out, so the possible failure stays visible where it happens. "
+             "%c%s (it traps on invalid input), or use the checked "
+             "`int_from_str`/`float_from_str` variants.",
+             type_label(from), type_label(to),
+             hint[0] >= 'a' && hint[0] <= 'z' ? hint[0] - 'a' + 'A' : hint[0],
+             hint + 1);
+}
+
 /* Validate a method call's arity and argument types. */
 static bool check_method_args(tess_sema *s, tess_expr *call,
                               tess_class *cls, tess_method *method,
@@ -2373,7 +2416,10 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                 else
                     snprintf(msg, sizeof msg,
                              "cannot assign %s to %s", t2, t1);
-                report(s, e->start, e->end, msg);
+                char why[640];
+                format_conversion_why(why, sizeof why, value_type,
+                                      target_type);
+                report_why(s, e->start, e->end, why, msg);
                 return false;
             }
             
@@ -2844,7 +2890,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         else
                             snprintf(msg, sizeof msg,
                                      "initializer is incompatible with declared variable type");
-                        report(s, st->start, st->end, msg);
+                        char why[640];
+                        format_conversion_why(why, sizeof why, init_type,
+                                              var_type);
+                        report_why(s, st->start, st->end, why, msg);
                         return false;
                     }
                     tess_class *var_cls = class_from_construction(s, value);
@@ -2979,7 +3028,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                                      "cannot assign %s to %s",
                                      type_label(value_type),
                                      type_label(target_type));
-                        report(s, st->start, st->end, msg);
+                        char why[640];
+                        format_conversion_why(why, sizeof why, value_type,
+                                              target_type);
+                        report_why(s, st->start, st->end, why, msg);
                         return false;
                     }
                     if (visible->type == TYPE_SLICE) {
@@ -3009,7 +3061,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                                  "cannot assign %s to %s",
                                  type_label(value_type),
                                  type_label(target_type));
-                    report(s, st->start, st->end, msg);
+                    char why[640];
+                    format_conversion_why(why, sizeof why, value_type,
+                                          target_type);
+                    report_why(s, st->start, st->end, why, msg);
                     return false;
                 }
             }
@@ -4034,7 +4089,16 @@ static void flow_check_index(flow_state *f, tess_expr *e) {
         snprintf(msg, sizeof msg,
                  "E2001: index is always out of bounds for a sequence of length %lld",
                  (long long)len);
-        report(f->s, e->as.index.index->start, e->as.index.index->end, msg);
+        char why[640];
+        snprintf(why, sizeof why,
+                 "The index is in [%lld, %lld] on every path and the sequence "
+                 "has length %lld. --verify propagates value ranges through "
+                 "assignments, branches and loops, so this range covers every "
+                 "value the index can take; even its best case is outside the "
+                 "sequence. Check where the index is computed.",
+                 (long long)idx.lo, (long long)idx.hi, (long long)len);
+        report_why(f->s, e->as.index.index->start, e->as.index.index->end,
+                   why, msg);
     }
 }
 
@@ -4062,20 +4126,45 @@ static flow_interval flow_eval(flow_state *f, tess_expr *e) {
                 case TESS_BIN_SUB: return flow_sub_iv(l, r);
                 case TESS_BIN_MUL: return flow_mul_iv(l, r);
                 case TESS_BIN_DIV:
-                    if (r.known && r.lo == 0 && r.hi == 0)
-                        report(f->s, e->start, e->end,
-                               "E2002: division by zero is guaranteed here");
+                    if (r.known && r.lo == 0 && r.hi == 0) {
+                        char why[640];
+                        snprintf(why, sizeof why,
+                                 "The divisor's value range is exactly [0, 0] "
+                                 "on every path reaching this operation. "
+                                 "--verify computes those ranges from the "
+                                 "surrounding assignments and conditions, so "
+                                 "the denominator can only be zero here. Guard "
+                                 "it with `if (d != 0)` or fix the expression "
+                                 "that makes it zero.");
+                        report_why(f->s, e->start, e->end, why,
+                                   "E2002: division by zero is guaranteed here");
+                    }
                     return flow_div_iv(l, r);
                 case TESS_BIN_MOD:
-                    if (r.known && r.lo == 0 && r.hi == 0)
-                        report(f->s, e->start, e->end,
-                               "E2002: division by zero is guaranteed here");
+                    if (r.known && r.lo == 0 && r.hi == 0) {
+                        char why[640];
+                        snprintf(why, sizeof why,
+                                 "The divisor's value range is exactly [0, 0] "
+                                 "on every path reaching this operation, so "
+                                 "the remainder is undefined. Guard it with "
+                                 "`if (d != 0)` first.");
+                        report_why(f->s, e->start, e->end, why,
+                                   "E2002: division by zero is guaranteed here");
+                    }
                     return flow_top();
                 case TESS_BIN_SHL:
                 case TESS_BIN_SHR:
-                    if (r.known && (r.hi < 0 || r.lo >= 64))
-                        report(f->s, e->start, e->end,
-                               "E2003: shift count is out of range");
+                    if (r.known && (r.hi < 0 || r.lo >= 64)) {
+                        char why[640];
+                        snprintf(why, sizeof why,
+                                 "The shift count is in [%lld, %lld], but C "
+                                 "only defines shifts by 0 to 63. A negative "
+                                 "or oversized count is undefined behaviour, "
+                                 "so clamp it before shifting.",
+                                 (long long)r.lo, (long long)r.hi);
+                        report_why(f->s, e->start, e->end, why,
+                                   "E2003: shift count is out of range");
+                    }
                     return flow_top();
                 default:
                     return flow_top();
