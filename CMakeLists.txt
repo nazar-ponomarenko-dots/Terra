@@ -166,6 +166,19 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_safe
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
         )
+        # The static analysis must stay clean on every example.
+        add_test(
+            NAME e2e_${test_name}_verify
+            COMMAND ${CMAKE_COMMAND}
+                -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                -DCOMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${example_source}
+                -DEXPECT=${example_expect}
+                $<$<BOOL:${example_expect_len}>:-DEXPECT_LEN=${example_expect_len}>
+                -DVERIFY_MODE=1
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_verify
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+        )
     endforeach()
 
     # Tutorial lessons: numbered programs under examples/tutorial. Each one

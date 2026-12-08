@@ -25,6 +25,8 @@ typedef struct {
     bool fix;         /* --fix: apply the first suggested source fix     */
     char *explain;    /* --explain <code>: print the error explanation    */
     char *cflags;     /* --cflags <flags>: extra flags for the C compiler */
+    char *deny_lints; /* --deny <lints>: promote these lints to errors   */
+    char *allow_lints; /* --allow <lints>: silence these lints           */
     bool json;        /* --json: machine-readable diagnostics            */
     bool deny_warnings; /* --deny-warnings: warnings fail the build       */
     bool no_warnings;   /* --no-warnings: silence warnings                */

@@ -117,6 +117,9 @@ COLOR_BRIGHT_WHITE "Available options" COLOR_RESET "\n"\
 "    --json               Emit diagnostics as machine-readable JSON\n"\
 "    --deny-warnings      Treat warnings as errors\n"\
 "    --no-warnings        Silence warnings\n"\
+"    --deny <lints>       Promote lints to errors (all, unused-variable,\n"\
+"                         unreachable-code, future-style; comma-separated)\n"\
+"    --allow <lints>      Silence lints (same names, comma-separated)\n"\
 "    --why                Explain each diagnostic: what happened, why the\n"\
 "                         language works that way, and what to do\n"\
 "    --cflags <flags>     Extra flags for the C compiler (and its -I paths\n"\

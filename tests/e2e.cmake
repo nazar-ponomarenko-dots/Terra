@@ -10,6 +10,7 @@
 #
 # Optional variables:
 #   SAFE_MODE    - pass --safe to terra
+#   VERIFY_MODE  - pass --verify to terra
 #   EXPECT_PANIC - require the program to fail with a "runtime error" message
 
 foreach(var TERRA COMPILER SOURCE WORK)
@@ -25,6 +26,9 @@ set(binary "${WORK}/program")
 set(terra_args "${SOURCE}" -o "${generated}")
 if(SAFE_MODE)
     list(APPEND terra_args --safe)
+endif()
+if(VERIFY_MODE)
+    list(APPEND terra_args --verify)
 endif()
 
 execute_process(

@@ -39,6 +39,9 @@
  */
 bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
                       const char *path);
+
+/* Per-lint severity overrides (comma-separated names, NULL to clear). */
+void tess_sema_set_lints(const char *allow, const char *deny);
 bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
                           const char *path, bool safe_mode, bool verify_mode,
                           int warning_level);

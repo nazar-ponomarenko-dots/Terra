@@ -470,10 +470,11 @@ static void report_why(tess_sema *s, uint32_t start, uint32_t end,
     report(s, start, end, msg);
 }
 
-/* A non-fatal diagnostic. At warning level 2 it is promoted to an error, so
- * the compile fails after the message is printed. */
-static void warn(tess_sema *s, uint32_t start, uint32_t end, const char *msg) {
-    if (s->warning_level == 0 || s->failed) return;
+/* A non-fatal diagnostic. `level` 2 promotes it to an error, so the compile
+ * fails after the message is printed. */
+static void warn_at(tess_sema *s, int level, uint32_t start, uint32_t end,
+                    const char *msg) {
+    if (level == 0 || s->failed) return;
     s->warning_count++;
     const char *name = s->path ? s->path : "<input>";
     core_located *at = core_locate(s->src, s->srclen, (core_span){start, end},
@@ -492,7 +493,45 @@ static void warn(tess_sema *s, uint32_t start, uint32_t end, const char *msg) {
         }
         core_located_free(at);
     }
-    if (s->warning_level >= 2) s->failed = true;
+    if (level >= 2) s->failed = true;
+}
+
+/* Per-lint severity overrides from the command line. */
+static const char *lint_allow;
+static const char *lint_deny;
+
+void tess_sema_set_lints(const char *allow, const char *deny) {
+    lint_allow = allow;
+    lint_deny = deny;
+}
+
+static bool lint_in_list(const char *list, const char *lint) {
+    if (list == NULL || lint == NULL) return false;
+    size_t n = strlen(lint);
+    const char *at = list;
+    while (*at != '\0') {
+        while (*at == ',' || *at == ' ') at++;
+        const char *end = at;
+        while (*end != '\0' && *end != ',') end++;
+        size_t len = (size_t)(end - at);
+        while (len > 0 && at[len - 1] == ' ') len--;
+        if ((len == 3 && memcmp(at, "all", 3) == 0) ||
+            (len == n && memcmp(at, lint, n) == 0))
+            return true;
+        at = end;
+    }
+    return false;
+}
+
+static int lint_level(tess_sema *s, const char *lint) {
+    if (lint_in_list(lint_allow, lint)) return 0;
+    if (lint_in_list(lint_deny, lint)) return 2;
+    return s->warning_level;
+}
+
+static void warn_lint(tess_sema *s, const char *lint, uint32_t start,
+                      uint32_t end, const char *msg) {
+    warn_at(s, lint_level(s, lint), start, end, msg);
 }
 
 /* -------------------------------------------------------------------------
@@ -686,7 +725,7 @@ static void pop_scope(tess_sema *s) {
             if (e->start >= e->end) continue;
             char msg[256];
             snprintf(msg, sizeof msg, "W0001: unused variable `%s`", e->name);
-            warn(s, e->start, e->end, msg);
+            warn_lint(s, "unused-variable", e->start, e->end, msg);
         }
     }
     s->scope = sc->parent;
@@ -2782,8 +2821,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             if (s->program->future_dialect && st->as.assign.explicit_let &&
                 !s->warned_future_let) {
                 s->warned_future_let = true;
-                warn(s, st->start, st->end,
-                     "W0003: `let` is redundant in the future dialect; write `name = value;` or `name: type = value;`");
+                warn_lint(s, "future-style", st->start, st->end,
+                         "W0003: `let` is redundant in the future dialect; write `name = value;` or `name: type = value;`");
             }
             tess_expr *target = st->as.assign.target;
             tess_expr *value  = st->as.assign.value;
@@ -3401,8 +3440,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             for (size_t i = 0; i < st->as.block.count; i++) {
                 tess_stmt *item = st->as.block.items[i];
                 if (terminated && item != NULL) {
-                    warn(s, item->start, item->end,
-                         "W0002: unreachable statement");
+                    warn_lint(s, "unreachable-code", item->start, item->end,
+                             "W0002: unreachable statement");
                     terminated = false; /* report once per dead region */
                 }
                 if (!check_stmt(s, item)) {
@@ -3435,8 +3474,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             if (s->program->future_dialect && cls->explicit_class &&
                 !s->warned_future_class) {
                 s->warned_future_class = true;
-                warn(s, st->start, st->end,
-                     "W0005: `class` is optional in the future dialect; declare types as `Name { ... }`");
+                warn_lint(s, "future-style", st->start, st->end,
+                         "W0005: `class` is optional in the future dialect; declare types as `Name { ... }`");
             }
             if (record_decl_find(s, cls->name) != NULL) {
                 report(s, st->start, st->end,
@@ -3816,8 +3855,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             if (s->program->future_dialect && st->as.fn.explicit_fn &&
                 !s->warned_future_fn) {
                 s->warned_future_fn = true;
-                warn(s, st->start, st->end,
-                     "W0004: `fn` is optional in the future dialect; declare functions as `name(...) { ... }`");
+                warn_lint(s, "future-style", st->start, st->end,
+                         "W0004: `fn` is optional in the future dialect; declare functions as `name(...) { ... }`");
             }
             if (name == NULL) {
                 report(s, st->start, st->end, "function without a name");

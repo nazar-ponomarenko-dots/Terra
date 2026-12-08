@@ -65,6 +65,8 @@ int main(int argc, char *argv[]) {
                 .no_warnings = cmd_result.no_warnings,
                 .why = cmd_result.why,
                 .cflags = cmd_result.cflags,
+                .deny_lints = cmd_result.deny_lints,
+                .allow_lints = cmd_result.allow_lints,
             };
             bool build_success = engine_build_file(input_file, cmd_result.path,
                                                    cmd_result.output, &options);

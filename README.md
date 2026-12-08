@@ -188,6 +188,8 @@ rm -rf bin/ build/
 | | `--json` | Emit diagnostics as machine-readable JSON on stderr |
 | | `--deny-warnings` | Treat warnings as errors |
 | | `--no-warnings` | Silence warnings |
+| | `--deny <lints>` | Promote the listed lints to errors (comma-separated) |
+| | `--allow <lints>` | Silence the listed lints (comma-separated) |
 | | `--why` | Explain each diagnostic in full: what happened, why, and what to do |
 | | `--cflags <flags>` | Extra flags for the C compiler; its `-I` paths also guide the C header scanner |
 | `-q` | `--quiet` | Suppress progress messages |

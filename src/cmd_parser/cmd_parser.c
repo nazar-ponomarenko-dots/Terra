@@ -16,7 +16,8 @@ static const char *const known_options[] = {
     "-h", "--help", "-v", "--version", "-c", "--check", "--stdout",
     "--compile", "--freestanding", "-b", "--build", "-o", "--output",
     "--cc", "--target", "--quiet", "--verify", "--fix", "--explain", "--json",
-    "--deny-warnings", "--no-warnings", "--why", "--cflags", "--", NULL
+    "--deny-warnings", "--no-warnings", "--why", "--cflags", "--deny",
+    "--allow", "--", NULL
 };
 
 /* Consume the value of an option given in the separated form. Values
@@ -59,6 +60,29 @@ static bool set_output(cmd_data *data, char *output) {
     return true;
 }
 
+static bool valid_lint_list(const char *list) {
+    static const char *const known[] = {"all", "unused-variable",
+                                        "unreachable-code", "future-style"};
+    if (list == NULL) return false;
+    const char *at = list;
+    while (*at != '\0') {
+        while (*at == ',' || *at == ' ') at++;
+        const char *end = at;
+        while (*end != '\0' && *end != ',') end++;
+        size_t len = (size_t)(end - at);
+        while (len > 0 && at[len - 1] == ' ') len--;
+        if (len != 0) {
+            bool ok = false;
+            for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+                if (strlen(known[i]) == len && memcmp(at, known[i], len) == 0)
+                    ok = true;
+            if (!ok) return false;
+        }
+        at = end;
+    }
+    return true;
+}
+
 cmd_data parse_cmd(int argc, char* argv[]) {
     cmd_data data;
     data.action = HELP;
@@ -75,6 +99,8 @@ cmd_data parse_cmd(int argc, char* argv[]) {
     data.fix = false;
     data.explain = NULL;
     data.cflags = NULL;
+    data.deny_lints = NULL;
+    data.allow_lints = NULL;
     data.json = false;
     data.deny_warnings = false;
     data.no_warnings = false;
@@ -171,6 +197,26 @@ cmd_data parse_cmd(int argc, char* argv[]) {
                     return data;
                 }
                 data.explain = value;
+                continue;
+            }
+            if (strcmp(arg, "--deny") == 0 || strcmp(arg, "--allow") == 0) {
+                bool deny = arg[2] == 'd';
+                char *value = NULL;
+                if (!take_value(&i, argc, argv,
+                                deny ? "missing lint names after --deny"
+                                     : "missing lint names after --allow",
+                                &value)) {
+                    set_error(&data);
+                    return data;
+                }
+                if (!valid_lint_list(value)) {
+                    ERRLN("unknown lint name in the list (known: all, "
+                          "unused-variable, unreachable-code, future-style)");
+                    set_error(&data);
+                    return data;
+                }
+                if (deny) data.deny_lints = value;
+                else data.allow_lints = value;
                 continue;
             }
             if (strcmp(arg, "--cflags") == 0) {
@@ -291,7 +337,8 @@ cmd_data parse_cmd(int argc, char* argv[]) {
                data.compile || data.c_compiler != NULL || data.target_triple != NULL ||
                data.freestanding || data.safe || data.verify || data.fix ||
                data.deny_warnings || data.no_warnings || data.why ||
-               data.cflags != NULL) {
+               data.cflags != NULL || data.deny_lints != NULL ||
+               data.allow_lints != NULL) {
         ERRLN(ERR_BUILD_FILE_NOT_SPECIFIED);
         set_error(&data);
     } else {

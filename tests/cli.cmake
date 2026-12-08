@@ -370,3 +370,28 @@ execute_process(COMMAND "${TERRA}" --check "${lazy_source}"
 if(NOT lazy_result EQUAL 0)
     message(FATAL_ERROR "lazy @stdio import failed:\n${lazy_err}")
 endif()
+
+# Per-lint severity: warnings stay non-fatal, --deny promotes one, --allow
+# overrides --deny-warnings for one.
+set(lint_source "${DIAG_DIR}/lint.t")
+file(WRITE "${lint_source}" "fn helper() -> int {\n    let unused = 1;\n    return 2;\n}\nfn main() { put(helper()); }\n")
+execute_process(COMMAND "${TERRA}" --check --quiet "${lint_source}"
+    RESULT_VARIABLE lint_default)
+if(NOT lint_default EQUAL 0)
+    message(FATAL_ERROR "warnings should not fail by default")
+endif()
+execute_process(COMMAND "${TERRA}" --check --quiet --deny unused-variable "${lint_source}"
+    RESULT_VARIABLE lint_deny)
+if(lint_deny EQUAL 0)
+    message(FATAL_ERROR "--deny unused-variable did not fail the build")
+endif()
+execute_process(COMMAND "${TERRA}" --check --quiet --deny-warnings --allow unused-variable "${lint_source}"
+    RESULT_VARIABLE lint_allow)
+if(NOT lint_allow EQUAL 0)
+    message(FATAL_ERROR "--allow unused-variable did not override --deny-warnings")
+endif()
+execute_process(COMMAND "${TERRA}" --check --quiet --deny nope "${lint_source}"
+    RESULT_VARIABLE lint_bad)
+if(lint_bad EQUAL 0)
+    message(FATAL_ERROR "an unknown lint name was accepted")
+endif()

@@ -20,6 +20,8 @@ typedef struct {
     bool no_warnings;   /* silence warnings */
     bool why;           /* explain each diagnostic in full */
     const char *cflags; /* extra flags for the C compiler */
+    const char *deny_lints; /* lints promoted to errors */
+    const char *allow_lints; /* lints silenced */
 } terra_build_options;
 
 bool engine_build_file(FILE *input_file, const char *input_path,

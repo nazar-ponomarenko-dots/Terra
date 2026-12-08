@@ -328,6 +328,7 @@ bool engine_build_file(FILE *input_file, const char *input_path,
     }
     core_diagnostics_set_json(opts.json);
     core_diagnostics_set_explain(opts.why);
+    tess_sema_set_lints(opts.allow_lints, opts.deny_lints);
 
     /* -I paths from --cflags also guide the C header scanner, so one flag
      * covers both the compiler and the auto-import. */
