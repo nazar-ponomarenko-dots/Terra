@@ -50,7 +50,7 @@
 #define WARNING_MSG COLOR_BRIGHT_YELLOW "Warning" COLOR_RESET ": "
 #define OK COLOR_GREEN "Ok" COLOR_RESET
 
-#define VALID_EXTENSIONS ".t", ".tes", ".tt", ".T", ".TES", ".TT"
+#define VALID_EXTENSIONS ".t", ".tes", ".tt", ".tf", ".T", ".TES", ".TT", ".TF"
 
 #define BUILDING_MSG "[%d/%d] Building '" COLOR_BRIGHT_WHITE "%s" COLOR_RESET "'... "
 #define BUILDING_BUILT_MSG "Built to '" COLOR_BRIGHT_WHITE "%s" COLOR_RESET "'"
@@ -58,7 +58,7 @@
 
 #define ERR_BAD_ARGUMENT ERROR_MSG "'" COLOR_RED "%s" COLOR_RESET "' is not a recognized argument. See '-h' for help"
 #define ERR_FILE_UNABLE_ACCESS ERROR_MSG "Unable to access file '" COLOR_RED "%s" COLOR_RESET "'"
-#define ERR_INVALID_EXTENSION ERROR_MSG "File '" COLOR_RED "%s" COLOR_RESET "' does not have a valid extension (.t, .tes, or .tt)"
+#define ERR_INVALID_EXTENSION ERROR_MSG "File '" COLOR_RED "%s" COLOR_RESET "' does not have a valid extension (.t, .tes, .tt, or .tf)"
 #define TERRA_MAX_SOURCE_SIZE 1048576u /* 1 MB safety limit for source files */
 #define ERR_SOURCE_TOO_LARGE ERROR_MSG "Source file is too large (max 1 MB)"
 #define ERR_BUILD_FILE_NOT_SPECIFIED ERROR_MSG "Build file not specified"

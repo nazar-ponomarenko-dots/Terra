@@ -83,7 +83,7 @@ file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/cli_work")
 set(WORK "${CMAKE_CURRENT_BINARY_DIR}/cli_work")
 
 # The accepted extensions (.t, .tes, .tt) all pass --check.
-foreach(ext t tes tt)
+foreach(ext t tes tt tf)
     string(REPLACE "." "_" ext_var "${ext}")
     set(alt_source "${WORK}/ext_${ext_var}.${ext}")
     configure_file("${SOURCE}" "${alt_source}" COPYONLY)

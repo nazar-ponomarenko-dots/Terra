@@ -196,6 +196,7 @@ rm -rf bin/ build/
 ### Supported File Extensions
 
 - `.tt` - Tesseract source files
+- `.tf` - Tesseract Future source files (the minimalist Terra dialect)
 - `.tes` - Tesseract source files (alternative)
 - `.t` - Tesseract source files (alternative)
 

@@ -36,6 +36,7 @@ typedef struct {
     size_t param_count;
     tess_stmt *body;
     bool requires_unsafe; /* body contains an explicit unsafe block */
+    bool explicit_fn;     /* declared with `fn` */
     uint32_t start;
     uint32_t end;
 } tess_method;
@@ -46,6 +47,7 @@ typedef struct {
     size_t field_count;
     tess_method *methods;
     size_t method_count;
+    bool explicit_class; /* declared with `class` */
     uint32_t start;
     uint32_t end;
 } tess_class;
@@ -86,6 +88,7 @@ struct tess_stmt {
             bool compound;           /* `target op= value` */
             int compound_op;         /* tess_binary_op, stored as int */
             bool is_const;           /* `const name = value` */
+            bool explicit_let;       /* declared with `let` */
         } assign;
         tess_expr *expr;
         struct {
@@ -116,6 +119,7 @@ struct tess_stmt {
             bool external; /* declaration provided by a C library */
             bool variadic; /* C-style trailing `...` */
             bool is_unsafe; /* declared with `unsafe fn` */
+            bool explicit_fn; /* declared with `fn` */
         } fn;
         struct {
             tess_stmt *init;
@@ -244,6 +248,7 @@ typedef struct {
     tess_stmt **items;
     size_t count;
     bool unsafe_all; /* `unsafe;` at the top of the file */
+    bool future_dialect; /* `.tf`: the minimalist profile is native */
     tess_c_fn_type *c_fns;
     size_t c_fn_count;
     size_t c_fn_cap;

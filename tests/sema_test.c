@@ -99,6 +99,21 @@ static bool sema_warn_denied(const char *src) {
     return ok;
 }
 
+static bool sema_path_denied(const char *src, const char *path) {
+    FILE *orig = stderr;
+    FILE *null = fopen("/dev/null", "w");
+    if (null) stderr = null;
+    size_t n = strlen(src);
+    tess_program *p = tess_parse(src, n, path);
+    bool denied = false;
+    if (p != NULL) {
+        denied = !tess_sema_check_mode(p, src, n, path, false, false, 2);
+        tess_program_free(p);
+    }
+    if (null) { fclose(null); stderr = orig; }
+    return denied;
+}
+
 /* ---- passing cases ---- */
 
 static void test_hello(void) {
@@ -496,6 +511,20 @@ static void test_warnings(void) {
           "unreachable code is denied");
 }
 
+static void test_future_dialect(void) {
+    const char *explicit_src = "fn main() { let x = 1; put(x); }\n";
+    check(sema_path_denied(explicit_src, "test.tf"),
+          ".tf denies explicit `fn`/`let` when warnings are denied");
+    check(!sema_path_denied(explicit_src, "test.t"),
+          ".t does not warn about explicit `fn`/`let`");
+    check(!sema_path_denied("main() { x: int = 1; put(x); }\n", "test.tf"),
+          ".tf accepts typed declarations without `let`");
+    check(!sema_path_denied(
+              "add(a: int, b: int) -> int { return a + b; }\n"
+              "put(add(1, 2));\n", "test.tf"),
+          ".tf accepts a top-level function without `fn`");
+}
+
 int main(void) {
     test_hello();
     test_assign_then_use();
@@ -530,6 +559,7 @@ int main(void) {
     test_new_syntax();
     test_verify_analysis();
     test_warnings();
+    test_future_dialect();
 
     if (failures != 0) {
         fprintf(stderr, "%d sema test(s) failed\n", failures);

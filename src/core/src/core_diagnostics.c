@@ -112,6 +112,21 @@ static const diagnostic_doc diagnostic_docs[] = {
     {"E2003", "E2003: shift count out of range\n\n"
               "Shifting by a negative amount or by the width of the type or "
               "more is undefined behaviour in C."},
+    {"W0001", "W0001: unused variable\n\n"
+              "A local variable is declared and never read. Remove it, use "
+              "it, or prefix its name with `_` to say it is intentional."},
+    {"W0002", "W0002: unreachable statement\n\n"
+              "A statement follows one that always transfers control "
+              "(`return`, `break`, `continue`), so it can never run."},
+    {"W0003", "W0003: redundant `let` in the future dialect\n\n"
+              "In `.tf` files the minimal form is native: `name = value;` or "
+              "`name: type = value;`. `let` is still accepted, just discouraged."},
+    {"W0004", "W0004: optional `fn` in the future dialect\n\n"
+              "In `.tf` files a function can be declared as "
+              "`name(...) { ... }`; the `fn` keyword is accepted but redundant."},
+    {"W0005", "W0005: optional `class` in the future dialect\n\n"
+              "In `.tf` files a type can be declared as `Name { ... }`; the "
+              "`class` keyword is accepted but redundant."},
 };
 
 const char *core_diagnostic_explanation(const char *code) {
@@ -614,6 +629,9 @@ const char *core_get_hint(const char *message) {
          "remove it, use it, or prefix the name with `_` to keep it intentionally."},
         {"unreachable statement",
          "remove it or move it before the terminating statement."},
+        {"`let` is redundant", "write `name = value;` or `name: type = value;`."},
+        {"`fn` is optional", "declare functions as `name(...) { ... }`."},
+        {"`class` is optional", "declare types as `Name { ... }`."},
     };
 
     if (!message) return NULL;

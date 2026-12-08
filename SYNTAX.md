@@ -31,6 +31,40 @@
    preferred; old forms keep parsing until the formatter and the language
    specification make removal safe.
 
+## Dialects
+
+The file extension selects a dialect profile. Both profiles share one
+grammar, one type system and one code generator; only style diagnostics
+differ:
+
+| Extension | Dialect | Profile |
+|---|---|---|
+| `.t`, `.tes`, `.tt` | Terra | full syntax; explicit `let`, `fn`, `class` are the documented style |
+| `.tf` | Terra future | the minimalist syntax is native; `let`, `fn`, `class` still parse but are warned about |
+
+The future dialect (`Tesseract Future`) is for the shortest explicit form:
+
+```t
+Point {
+    x: int;
+    y: int;
+}
+
+add(a: int, b: int) -> int {
+    return a + b;
+}
+
+main() {
+    p: Point = Point { x: 1, y: 2 };
+    total: int = add(p.x, p.y);
+    put(total);
+}
+```
+
+Semantics never differ between dialects - a `.tf` program means exactly the
+same as the equivalent `.t` program. `--deny-warnings` turns the style
+warnings into errors, and `--no-warnings` silences them.
+
 ## Program shape
 
 A program is a sequence of statements. Top-level statements are allowed, so

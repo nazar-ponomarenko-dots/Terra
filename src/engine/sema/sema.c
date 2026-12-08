@@ -326,6 +326,9 @@ typedef struct {
     bool         safe_mode;
     int          warning_level; /* 0 allow, 1 warn, 2 deny */
     int          warning_count;
+    bool         warned_future_let;
+    bool         warned_future_fn;
+    bool         warned_future_class;
     size_t       unsafe_depth;
     tess_scope  *scope;
     /* Current class being analysed (NULL at top level). */
@@ -2732,6 +2735,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             return check_expr(s, st->as.expr);
 
         case TESS_STMT_ASSIGN: {
+            if (s->program->future_dialect && st->as.assign.explicit_let &&
+                !s->warned_future_let) {
+                s->warned_future_let = true;
+                warn(s, st->start, st->end,
+                     "W0003: `let` is redundant in the future dialect; write `name = value;` or `name: type = value;`");
+            }
             tess_expr *target = st->as.assign.target;
             tess_expr *value  = st->as.assign.value;
 
@@ -3379,6 +3388,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
 
         case TESS_STMT_CLASS: {
             tess_class *cls = st->as.class_decl;
+            if (s->program->future_dialect && cls->explicit_class &&
+                !s->warned_future_class) {
+                s->warned_future_class = true;
+                warn(s, st->start, st->end,
+                     "W0005: `class` is optional in the future dialect; declare types as `Name { ... }`");
+            }
             if (record_decl_find(s, cls->name) != NULL) {
                 report(s, st->start, st->end,
                        "class name conflicts with a struct or union name");
@@ -3754,6 +3769,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
 
         case TESS_STMT_FN: {
             const char *name = st->as.fn.name;
+            if (s->program->future_dialect && st->as.fn.explicit_fn &&
+                !s->warned_future_fn) {
+                s->warned_future_fn = true;
+                warn(s, st->start, st->end,
+                     "W0004: `fn` is optional in the future dialect; declare functions as `name(...) { ... }`");
+            }
             if (name == NULL) {
                 report(s, st->start, st->end, "function without a name");
                 return false;

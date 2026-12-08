@@ -138,8 +138,35 @@ static tess_token_kind peek_kind_ahead(tess_parser *p, int ahead) {
     return tok.kind;
 }
 
-static bool lex_into(tess_parser *p, tess_token *tok) {
-    if (!tess_lexer_next(&p->lx, tok)) {
+/* True when the tokens at the current position look like a function
+ * declaration without `fn`: `name(...)` followed by a body, `->` or `:`.
+ * A call statement ends with `;` or an operator instead. */
+static bool looks_like_fn_decl(tess_parser *p) {
+    tess_lexer save = p->lx;
+    int depth = 1; /* the `(` in p->next is already open */
+    bool result = false;
+    tess_token tok;
+    while (tess_lexer_next(&p->lx, &tok)) {
+        if (tok.kind == TESS_TOK_LPAREN) {
+            depth++;
+        } else if (tok.kind == TESS_TOK_RPAREN) {
+            depth--;
+            if (depth == 0) {
+                if (tess_lexer_next(&p->lx, &tok))
+                    result = tok.kind == TESS_TOK_LBRACE ||
+                             tok.kind == TESS_TOK_ARROW ||
+                             tok.kind == TESS_TOK_COLON;
+                break;
+            }
+        } else if (tok.kind == TESS_TOK_EOF) {
+            break;
+        }
+    }
+    p->lx = save;
+    return result;
+}
+
+static bool lex_into(tess_parser *p, tess_token *tok) {    if (!tess_lexer_next(&p->lx, tok)) {
         fail_at(p, p->lx.error ? p->lx.error : "lexical error",
                 p->lx.error_start, p->lx.error_end);
         return false;
@@ -1738,8 +1765,9 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         return stmt;
     }
 
+    bool explicit_let = p->cur.kind == TESS_TOK_KW_LET;
     bool is_const = p->cur.kind == TESS_TOK_KW_CONST;
-    bool declaration = p->cur.kind == TESS_TOK_KW_LET || is_const;
+    bool declaration = explicit_let || is_const;
     if (declaration) advance(p);
     tess_expr *first = parse_expr(p);
     if (first == NULL) {
@@ -1751,10 +1779,13 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         return NULL;
     }
     char *declared_type = NULL;
-    if (declaration && p->cur.kind == TESS_TOK_COLON) {
+    if ((declaration || first->kind == TESS_EXPR_IDENT) &&
+        p->cur.kind == TESS_TOK_COLON) {
         advance(p);
         declared_type = parse_type_name(p, "expected a type after `:`");
         if (declared_type == NULL) return NULL;
+        /* `name: type` declares without `let` in the minimal style. */
+        declaration = true;
     }
     /* `let x: T;` declares without a value; C zero-initializes it. */
     if (declaration && !is_const && p->cur.kind == TESS_TOK_SEMI) {
@@ -1771,8 +1802,7 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         stmt->as.assign.value = NULL;
         stmt->as.assign.declaration = true;
         stmt->as.assign.declared_type = declared_type;
-        return stmt;
-    }
+        return stmt;    }
     if (p->cur.kind == TESS_TOK_EQ) {
         if (first->kind != TESS_EXPR_IDENT && first->kind != TESS_EXPR_MEMBER && first->kind != TESS_EXPR_INDEX && !(first->kind == TESS_EXPR_UNARY && first->as.unary.op == TESS_UN_DEREFERENCE)) {
             fail_at(p, "invalid assignment target", first->start, first->end);
@@ -1795,6 +1825,7 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         stmt->as.assign.declaration = declaration;
         stmt->as.assign.declared_type = declared_type;
         stmt->as.assign.is_const = is_const;
+        stmt->as.assign.explicit_let = explicit_let;
         return stmt;
     }
     tess_binary_op compound_op;
@@ -1931,13 +1962,15 @@ static bool parse_method(tess_parser *p, tess_vec *methods) {
     method.params = params.items;
     method.param_count = params.count;
     method.body = body;
+    method.explicit_fn = explicit_fn;
     method.start = (uint32_t)name_tok.start;
     method.end = body->end;
     return vec_push(p, methods, sizeof method, &method);
 }
 
 static tess_stmt *parse_class(tess_parser *p) {
-    if (p->cur.kind == TESS_TOK_KW_CLASS) advance(p);
+    bool explicit_class = p->cur.kind == TESS_TOK_KW_CLASS;
+    if (explicit_class) advance(p);
     if (p->cur.kind != TESS_TOK_IDENT) {
         fail_at(p, "expected a class name", p->cur.start, p->cur.end);
         return NULL;
@@ -2019,6 +2052,7 @@ static tess_stmt *parse_class(tess_parser *p) {
     cls->field_count = fields.count;
     cls->methods = methods.items;
     cls->method_count = methods.count;
+    cls->explicit_class = explicit_class;
     cls->start = (uint32_t)name_tok.start;
     cls->end = end;
     
@@ -2160,6 +2194,7 @@ static tess_stmt *parse_import(tess_parser *p) {
 static tess_stmt *parse_fn(tess_parser *p, bool external) {
     uint32_t start = (uint32_t)p->cur.start;
     uint32_t end = (uint32_t)p->cur.end;
+    bool explicit_fn = false;
     if (external) {
         advance(p); /* `extern` */
         if (p->cur.kind != TESS_TOK_KW_FN) {
@@ -2168,7 +2203,10 @@ static tess_stmt *parse_fn(tess_parser *p, bool external) {
             return NULL;
         }
     }
-    advance(p); /* `fn` */
+    if (p->cur.kind == TESS_TOK_KW_FN) {
+        explicit_fn = true;
+        advance(p); /* `fn` */
+    }
 
     /* Function position in the source is its keyword, with the full span
      * recorded after the body is parsed below. */
@@ -2260,6 +2298,7 @@ static tess_stmt *parse_fn(tess_parser *p, bool external) {
     stmt->as.fn.fn_body = body;
     stmt->as.fn.external = external;
     stmt->as.fn.variadic = variadic;
+    stmt->as.fn.explicit_fn = explicit_fn;
     return stmt;
 }
 
@@ -2329,6 +2368,15 @@ tess_program *tess_parse_fix(const char *src, size_t len, const char *path,
         return NULL;
     }
     memset(program, 0, sizeof *program);
+    /* The file extension selects the dialect profile: `.tf` is the future
+     * (minimalist) profile. It only changes diagnostics, never semantics. */
+    if (path != NULL) {
+        size_t plen = strlen(path);
+        if (plen >= 3 && path[plen - 3] == '.' &&
+            (path[plen - 2] == 't' || path[plen - 2] == 'T') &&
+            (path[plen - 1] == 'f' || path[plen - 1] == 'F'))
+            program->future_dialect = true;
+    }
 
     if (len > UINT32_MAX || len == SIZE_MAX) {
         core_free(program);
@@ -2387,6 +2435,10 @@ tess_program *tess_parse_fix(const char *src, size_t len, const char *path,
             stmt = parse_class(&p);
         } else if (p.cur.kind == TESS_TOK_KW_STRUCT || p.cur.kind == TESS_TOK_KW_UNION || p.cur.kind == TESS_TOK_KW_RECORD) {
             stmt = parse_record(&p);
+        } else if (p.cur.kind == TESS_TOK_IDENT &&
+                   p.next.kind == TESS_TOK_LPAREN &&
+                   looks_like_fn_decl(&p)) {
+            stmt = parse_fn(&p, false);
         } else {
             bool is_class = p.cur.kind == TESS_TOK_IDENT &&
                             p.next.kind == TESS_TOK_LBRACE;
