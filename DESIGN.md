@@ -36,6 +36,29 @@ fn main() {
 }
 ```
 
+## Teaching
+
+Terra should also be a good first systems language: a textbook that teaches
+C-level ideas without C's ceremony, and a language a learner can keep using
+after the lesson. The goal is progressive disclosure - each stage adds one
+concept while everything learned earlier keeps working:
+
+| Stage | Concepts | C idea it teaches |
+|---|---|---|
+| 1 | values, `put`, arithmetic | expressions and types |
+| 2 | `if`, `while`, `for`, `match` | control flow |
+| 3 | `fn`, parameters, returns | functions and the stack |
+| 4 | `record`, `class`, `self` | data and methods |
+| 5 | `array[T, N]`, `slice[T]`, `len` | arrays, length, decay to pointers |
+| 6 | `*T`, `&x`, `null`, `unsafe` | pointers and addressing |
+| 7 | `import "stdio.h"`, `extern fn`, `link` | linking and the C ABI |
+| 8 | `--safe`, `--verify`, `--json` | debugging and tooling |
+
+The numbered lessons in `examples/tutorial/` follow this ladder and are part
+of the test suite, so they cannot rot. A feature earns its place only if it
+either teaches a concept or makes a real program possible; a teaching
+language that cannot do real work is a toy.
+
 ## Safety
 
 Safety must come from enforceable language and compiler guarantees, not from

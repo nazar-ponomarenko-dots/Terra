@@ -719,6 +719,10 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
     if (!expr) return "int";
     const char *signed_min = NULL, *signed_max = NULL;
     switch (expr->kind) {
+        case TESS_EXPR_INT:
+            /* Terra's `int` is int64_t everywhere; spelling it `long long`
+             * here made pointer types from `&x` incompatible with `*int`. */
+            return tess_type_to_c("int");
         case TESS_EXPR_FLOAT: return "double";
         case TESS_EXPR_STRING: return "const char*";
         case TESS_EXPR_BOOL: return "bool";

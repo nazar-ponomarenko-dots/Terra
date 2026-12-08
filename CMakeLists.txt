@@ -168,6 +168,35 @@ if(BUILD_TESTING)
         )
     endforeach()
 
+    # Tutorial lessons: numbered programs under examples/tutorial. Each one
+    # ends with `tutorial NN passed`, so the check also verifies the number.
+    foreach(lesson 01_values 02_control_flow 03_functions 04_data
+                    05_arrays 06_pointers 07_c_interop 08_safety)
+        string(SUBSTRING "${lesson}" 0 2 lesson_number)
+        add_test(
+            NAME tutorial_${lesson}
+            COMMAND ${CMAKE_COMMAND}
+                -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                -DCOMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/examples/tutorial/${lesson}.t
+                "-DEXPECT=tutorial ${lesson_number} passed"
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tutorial_${lesson}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+        )
+        # Every lesson must also hold up under the runtime checks.
+        add_test(
+            NAME tutorial_${lesson}_safe
+            COMMAND ${CMAKE_COMMAND}
+                -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                -DCOMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/examples/tutorial/${lesson}.t
+                "-DEXPECT=tutorial ${lesson_number} passed"
+                -DSAFE_MODE=1
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tutorial_${lesson}_safe
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+        )
+    endforeach()
+
     add_test(NAME cli
         COMMAND ${CMAKE_COMMAND}
             -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
