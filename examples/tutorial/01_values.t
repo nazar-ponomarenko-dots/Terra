@@ -13,5 +13,10 @@ fn main() {
     put(7 % 2);   // remainder
     put(7.0 / 2.0);
 
+    put(r"raw: C:\temp\new");   // no escape processing
+    let later: int;            // declared now, assigned later
+    later = 42;
+    put(later);
+
     put("tutorial 01 passed");
 }

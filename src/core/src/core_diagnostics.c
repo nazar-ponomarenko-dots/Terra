@@ -377,7 +377,7 @@ const char *core_get_hint(const char *message) {
         {"unterminated escape sequence",
          "finish the escape or remove the trailing backslash."},
         {"unknown escape sequence",
-         "use a supported escape: `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, or `\\xHH`."},
+         "use a supported escape: `\\n`, `\\t`, `\\r`, `\\a`, `\\b`, `\\f`, `\\v`, `\\0`, `\\\\`, `\\\"`, `\\'`, or `\\xHH`; raw strings `r\"...\"` need no escapes."},
         {"`\\x` needs two hex digits",
          "write exactly two hexadecimal digits after `\\x`, for example `\\x41`."},
         {"malformed hex literal",

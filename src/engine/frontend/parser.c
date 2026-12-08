@@ -462,6 +462,10 @@ static char *unescape_range(tess_parser *p, size_t start, size_t end,
             case 'n': out[n++] = '\n'; break;
             case 't': out[n++] = '\t'; break;
             case 'r': out[n++] = '\r'; break;
+            case 'a': out[n++] = '\a'; break;
+            case 'b': out[n++] = '\b'; break;
+            case 'f': out[n++] = '\f'; break;
+            case 'v': out[n++] = '\v'; break;
             case '0': out[n++] = '\0'; break;
             case 'x': {
                 if (i + 2 > end || !is_hex((unsigned char)p->src[i]) ||
@@ -934,6 +938,24 @@ static tess_expr *parse_primary(tess_parser *p) {
                 return NULL;
             }
             e->as.float_value = value;
+            return e;
+        }
+        case TESS_TOK_RAW_STRING: {
+            /* Raw strings keep every byte between the quotes verbatim. */
+            size_t len = tok.end - tok.start - 2;
+            char *data = tess_arena_alloc(&p->program->arena, len + 1);
+            if (data == NULL) {
+                fail_oom(p);
+                return NULL;
+            }
+            memcpy(data, p->src + tok.start + 1, len);
+            data[len] = '\0';
+            advance(p);
+            tess_expr *e = new_expr(p, TESS_EXPR_STRING, (uint32_t)tok.start,
+                                    (uint32_t)tok.end);
+            if (e == NULL) return NULL;
+            e->as.string.data = data;
+            e->as.string.len = len;
             return e;
         }
         case TESS_TOK_STRING: {
@@ -1733,6 +1755,23 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         advance(p);
         declared_type = parse_type_name(p, "expected a type after `:`");
         if (declared_type == NULL) return NULL;
+    }
+    /* `let x: T;` declares without a value; C zero-initializes it. */
+    if (declaration && !is_const && p->cur.kind == TESS_TOK_SEMI) {
+        if (declared_type == NULL) {
+            fail_at(p, "`let` without a value needs a type, e.g. `let x: int;`",
+                    first->start, first->end);
+            return NULL;
+        }
+        advance(p);
+        tess_stmt *stmt = new_stmt(p, TESS_STMT_ASSIGN, first->start,
+                                   (uint32_t)p->cur.end);
+        if (stmt == NULL) return NULL;
+        stmt->as.assign.target = first;
+        stmt->as.assign.value = NULL;
+        stmt->as.assign.declaration = true;
+        stmt->as.assign.declared_type = declared_type;
+        return stmt;
     }
     if (p->cur.kind == TESS_TOK_EQ) {
         if (first->kind != TESS_EXPR_IDENT && first->kind != TESS_EXPR_MEMBER && first->kind != TESS_EXPR_INDEX && !(first->kind == TESS_EXPR_UNARY && first->as.unary.op == TESS_UN_DEREFERENCE)) {

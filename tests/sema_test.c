@@ -455,6 +455,12 @@ static void test_new_syntax(void) {
           "if expression needs an else");
     check(sema_ok("fn main() { for ch in \"ab\" { put(ch); } }\n"),
           "foreach over a string passes sema");
+    check(sema_ok("fn main() { put(r\"C:\\temp\\new\"); }\n"),
+          "raw strings pass sema");
+    check(sema_ok("fn main() { let x: int; x = 5; put(x); }\n"),
+          "let without a value passes sema");
+    check(sema_err("fn main() { let x; }\n"),
+          "let without a value needs a type");
 }
 
 static void test_verify_analysis(void) {

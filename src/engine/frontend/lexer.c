@@ -205,6 +205,21 @@ static bool lex_number(tess_lexer *lx, tess_token *out) {
     return true;
 }
 
+static bool lex_raw_string(tess_lexer *lx, tess_token *out) {
+    /* r"...": the token starts at the quote and ends at the next quote.
+     * Backslashes are ordinary characters, so there is no way to embed a
+     * quote in a raw string. */
+    size_t quote = lx->pos + 1;
+    lx->pos = quote + 1;
+    while (lx->pos < lx->len && lx->src[lx->pos] != '"') lx->pos++;
+    if (lx->pos >= lx->len) return fail(lx, "unterminated string", quote);
+    lx->pos++;
+    out->kind = TESS_TOK_RAW_STRING;
+    out->start = quote;
+    out->end = lx->pos;
+    return true;
+}
+
 static bool lex_string(tess_lexer *lx, tess_token *out) {
     size_t start = lx->pos++;
     while (lx->pos < lx->len) {
@@ -252,6 +267,8 @@ bool tess_lexer_next(tess_lexer *lx, tess_token *out) {
 
     size_t at = lx->pos;
     unsigned char c = (unsigned char)lx->src[at];
+    if (c == 'r' && at + 1 < lx->len && lx->src[at + 1] == '"')
+        return lex_raw_string(lx, out);
     if (is_ident_start(c)) return lex_ident(lx, out);
     if (is_digit(c)) return lex_number(lx, out);
     if (c == '"') return lex_string(lx, out);
@@ -354,6 +371,7 @@ const char *tess_token_kind_name(tess_token_kind kind) {
         case TESS_TOK_INT: return "integer";
         case TESS_TOK_FLOAT: return "float";
         case TESS_TOK_STRING: return "string";
+        case TESS_TOK_RAW_STRING: return "string";
         case TESS_TOK_AT: return "`@`";
         case TESS_TOK_DOT: return "`.`";
         case TESS_TOK_DOTDOT: return "`..`";

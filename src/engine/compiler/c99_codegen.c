@@ -2956,6 +2956,26 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
         
         case TESS_STMT_ASSIGN: {
             append_indent(gen);
+            if (stmt->as.assign.value == NULL &&
+                stmt->as.assign.target != NULL &&
+                stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
+                stmt->as.assign.declared_type != NULL) {
+                const char *name = stmt->as.assign.target->as.ident;
+                const char *dtype = stmt->as.assign.declared_type;
+                append_declarator(gen, dtype, name);
+                append_str(gen, " = {0};\n");
+                mark_declared_var(gen, name);
+                if (is_record_name(gen, dtype) || is_class_name(gen, dtype))
+                    record_var_class(gen, name, dtype);
+                if (strncmp(dtype, "slice[", 6) == 0)
+                    record_var_element(gen, name, "terra_slice",
+                                       slice_element_decl_type(dtype));
+                else if (strchr(dtype, '[') != NULL)
+                    record_var_element(gen, name, "fixedarray", dtype);
+                else if (strchr(dtype, '*') != NULL)
+                    record_var_element(gen, name, "ptr", dtype);
+                break;
+            }
             if (stmt->as.assign.compound &&
                 stmt->as.assign.target != NULL &&
                 stmt->as.assign.value != NULL) {

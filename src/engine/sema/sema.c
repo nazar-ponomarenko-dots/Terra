@@ -2734,6 +2734,46 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 return false;
             }
 
+            /* `let x: T;`: declare now, C zero-initializes. The variable is
+             * usable after this statement; --verify can still flag reads
+             * before the first assignment. */
+            if (value == NULL) {
+                if (!st->as.assign.declaration ||
+                    st->as.assign.declared_type == NULL ||
+                    target->kind != TESS_EXPR_IDENT) {
+                    report(s, st->start, st->end,
+                           "declaration without a value needs a type");
+                    return false;
+                }
+                if (!type_name_known(s, st->as.assign.declared_type)) {
+                    char msg[256];
+                    snprintf(msg, sizeof msg, "unknown type `%s`",
+                             st->as.assign.declared_type);
+                    report_hint(s, st->start, st->end, "E1005", msg,
+                                suggest_type(s, st->as.assign.declared_type));
+                    return false;
+                }
+                tess_type var_type =
+                    type_from_name(s, st->as.assign.declared_type, NULL);
+                if (!scope_define(s->scope, target->as.ident, SYM_VAR,
+                                  var_type, NULL, -1, false)) {
+                    report(s, target->start, target->end,
+                           "out of memory while declaring variable");
+                    return false;
+                }
+                sym_entry *declared =
+                    scope_lookup_own(s->scope, target->as.ident);
+                declared->start = target->start;
+                declared->end = target->end;
+                if (strchr(st->as.assign.declared_type, '[') != NULL)
+                    declared->array_type = st->as.assign.declared_type;
+                const char *record_name =
+                    record_type_name(s, st->as.assign.declared_type);
+                if (record_name != NULL)
+                    declared->record_name = record_name;
+                return true;
+            }
+
             /* Built-in functions and class names are not variables. */
             if (target->kind == TESS_EXPR_IDENT) {
                 sym_entry *existing = scope_lookup(s->scope, target->as.ident);

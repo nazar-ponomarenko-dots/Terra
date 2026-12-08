@@ -9,6 +9,7 @@ typedef enum {
     TESS_TOK_INT,
     TESS_TOK_FLOAT,
     TESS_TOK_STRING,
+    TESS_TOK_RAW_STRING,
     TESS_TOK_AT,
     TESS_TOK_DOT,
     TESS_TOK_DOTDOT,

@@ -198,6 +198,8 @@ return value;
 0b1010
 3.14
 "text"
+r"raw \ text"          // no escapes; ends at the next quote
+f"interpolated {name}"
 true
 false
 null
@@ -414,7 +416,7 @@ file in `examples/` (31 files) and the unit tests. Legend: ✅ implemented,
 | `fn main()` / `fn main() -> int` | ✅ | `main` must take no parameters |
 | `x = 5` declaration | ✅ | |
 | `let x = 5`, `let x: T = 5` | ✅ | |
-| `let x: T;` without initializer | ❌ | `let` always requires `=` |
+| `let x: T;` without initializer | ✅ | zero-initialized in C |
 | Primitives, `slice[T]`, `volatile T` | ✅ | |
 | `array[T, N]` | ✅ | normalizes to the internal `T[N]` form |
 | `*T` | ✅ | normalizes to the internal `T*` form |
@@ -511,6 +513,7 @@ The unit tests embed legacy syntax too (bare classes, `: T` returns, `T*`,
 | 36 | Default float | `float` is 64-bit; `f32` is the 32-bit C float |
 | 37 | File-wide unsafe | `unsafe;` as the first statement of the file |
 | 38 | String iteration | one-character strings, byte by byte |
+| 39 | Raw strings | `r"..."`, no escapes, ends at the next quote |
 
 ## Open questions
 
