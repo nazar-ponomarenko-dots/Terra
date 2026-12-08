@@ -7,3 +7,5 @@ debug.log
 .qoder/
 .clangd
 compile_commands.json
+.trine/
+terra-output.txt

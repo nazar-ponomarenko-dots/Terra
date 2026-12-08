@@ -1,1 +1,0 @@
-Written through the native C file API.
