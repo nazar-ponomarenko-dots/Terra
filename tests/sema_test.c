@@ -449,6 +449,12 @@ static void test_new_syntax(void) {
           "asm still needs unsafe in --safe");
     check(!sema_ok("put(1);\nunsafe;\nput(2);\n"),
           "unsafe; must be the first statement");
+    check(sema_ok("fn main() { let m = if true { 1 } else { 2 }; put(m); }\n"),
+          "if expression passes sema");
+    check(sema_err("fn main() { let m = if true { 1 }; }\n"),
+          "if expression needs an else");
+    check(sema_ok("fn main() { for ch in \"ab\" { put(ch); } }\n"),
+          "foreach over a string passes sema");
 }
 
 static void test_verify_analysis(void) {

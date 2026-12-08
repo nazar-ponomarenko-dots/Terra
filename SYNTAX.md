@@ -155,6 +155,7 @@ for x in items { }       // iterate over an array, slice or string
 - `..=` is inclusive.
 - The C-style header `for (init; cond; step) { }` remains accepted for
   compatibility.
+- Iterating a string yields one-character strings, byte by byte.
 
 ### `match`
 
@@ -426,7 +427,7 @@ file in `examples/` (31 files) and the unit tests. Legend: ✅ implemented,
 | `match` | ✅ | lowers to a ternary chain; the scrutinee is re-evaluated per arm |
 | `break`, `continue`, `return` | ✅ | |
 | `?:` | ✅ | |
-| `if` expression | ❌ | `if` is a statement only |
+| `if` expression | ✅ | each branch holds one expression |
 | `f"..."` interpolation | ✅ | `{expr}`, `{{` and `}}` |
 | Variadic `put(a, b, c)` | ✅ | each argument prints on its own line |
 | `int()`, `float()`, `input()`, `len()`, `str()`, `assert()` | ✅ | |
@@ -509,6 +510,7 @@ The unit tests embed legacy syntax too (bare classes, `: T` returns, `T*`,
 | 35 | Repeat literal | `[value; count]` |
 | 36 | Default float | `float` is 64-bit; `f32` is the 32-bit C float |
 | 37 | File-wide unsafe | `unsafe;` as the first statement of the file |
+| 38 | String iteration | one-character strings, byte by byte |
 
 ## Open questions
 

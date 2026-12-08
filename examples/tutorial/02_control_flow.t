@@ -26,6 +26,13 @@ fn main() {
         put(f"item {word}");
     }
 
+    let parity = if (n % 2 == 0) { "even" } else { "odd" };
+    put(parity);
+
+    for ch in "ab" {
+        put(f"char {ch}");
+    }
+
     put(match n {
         case 0 => "zero",
         case 5 => "five",

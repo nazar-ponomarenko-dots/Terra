@@ -3403,6 +3403,38 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 size_t saved_declared = gen->declared_count;
                 var_snapshot saved = snapshot_vars(gen);
                 char value_type[160];
+                if (expr_is_string_like(gen, iterable)) {
+                    /* Strings iterate by byte: each element is a one-character
+                     * string backed by a per-iteration stack buffer. */
+                    append_indent(gen);
+                    append_str(gen, "{\n");
+                    gen->indent_level++;
+                    append_indent(gen);
+                    append_str(gen, "const char *__for_p = ");
+                    c99_codegen_expr(gen, iterable);
+                    append_str(gen, ";\n");
+                    append_indent(gen);
+                    append_str(gen, "for (; __for_p != NULL && *__for_p != '\\0'; __for_p++) {\n");
+                    gen->indent_level++;
+                    append_indent(gen);
+                    append_str(gen, "char __for_ch[2] = { *__for_p, '\\0' };\n");
+                    append_indent(gen);
+                    append_fprintf(gen, "const char *%s = __for_ch;\n",
+                                   stmt->as.for_stmt.foreach_var);
+                    record_var_class(gen, stmt->as.for_stmt.foreach_var, "str");
+                    mark_declared_var(gen, stmt->as.for_stmt.foreach_var);
+                    c99_codegen_body(gen, stmt->as.for_stmt.body);
+                    gen->declared_count = saved_declared;
+                    restore_vars(gen, saved);
+                    free_var_snapshot(saved);
+                    gen->indent_level--;
+                    append_indent(gen);
+                    append_str(gen, "}\n");
+                    gen->indent_level--;
+                    append_indent(gen);
+                    append_str(gen, "}\n");
+                    break;
+                }
                 snprintf(value_type, sizeof value_type, "%s%s", element_c,
                          elem_class ? "*" : "");
                 if (fixed) {

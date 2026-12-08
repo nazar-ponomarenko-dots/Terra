@@ -736,6 +736,51 @@ static tess_expr *parse_fstring(tess_parser *p, tess_token tok) {
 static tess_expr *parse_primary(tess_parser *p) {
     tess_token tok = p->cur;
     switch (tok.kind) {
+        case TESS_TOK_KW_IF: {
+            /* `if` in expression position: `let m = if c { a } else { b };`.
+             * Branches hold one expression each; it lowers to the same
+             * ternary the `?:` form produces. */
+            uint32_t start = (uint32_t)tok.start;
+            advance(p);
+            bool parenthesized = p->cur.kind == TESS_TOK_LPAREN;
+            if (parenthesized) advance(p);
+            tess_expr *cond = parse_expr(p);
+            if (cond == NULL) return NULL;
+            if (parenthesized &&
+                !expect(p, TESS_TOK_RPAREN, "`)` after the condition"))
+                return NULL;
+            if (!expect(p, TESS_TOK_LBRACE, "`{` after the condition"))
+                return NULL;
+            tess_expr *then_expr = parse_expr(p);
+            if (then_expr == NULL) return NULL;
+            if (!expect(p, TESS_TOK_RBRACE, "`}` after the then value"))
+                return NULL;
+            if (p->cur.kind != TESS_TOK_KW_ELSE) {
+                fail_at(p, "if used as an expression needs an `else`",
+                        start, p->cur.end);
+                return NULL;
+            }
+            advance(p);
+            tess_expr *else_expr = NULL;
+            if (p->cur.kind == TESS_TOK_KW_IF) {
+                else_expr = parse_primary(p);
+            } else {
+                if (!expect(p, TESS_TOK_LBRACE, "`{` after `else`"))
+                    return NULL;
+                else_expr = parse_expr(p);
+                if (else_expr == NULL) return NULL;
+                if (!expect(p, TESS_TOK_RBRACE, "`}` after the else value"))
+                    return NULL;
+            }
+            if (else_expr == NULL) return NULL;
+            tess_expr *e = new_expr(p, TESS_EXPR_TERNARY, start,
+                                    else_expr->end);
+            if (e == NULL) return NULL;
+            e->as.ternary.cond = cond;
+            e->as.ternary.then_expr = then_expr;
+            e->as.ternary.else_expr = else_expr;
+            return e;
+        }
         case TESS_TOK_KW_MATCH: {
             /* match lowers to a chain of ternaries on the existing AST:
              *   match x { case 1 => a, else => b }

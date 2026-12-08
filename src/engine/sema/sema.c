@@ -3133,6 +3133,9 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         }
                     }
                 }
+                if (element[0] == '\0' &&
+                    infer_expr_type(s, st->as.for_stmt.iterable) == TYPE_STR)
+                    snprintf(element, sizeof element, "str");
                 if (element[0] == '\0') {
                     report(s, st->as.for_stmt.iterable->start,
                            st->as.for_stmt.iterable->end,
