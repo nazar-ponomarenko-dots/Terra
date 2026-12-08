@@ -16,7 +16,7 @@ static const char *const known_options[] = {
     "-h", "--help", "-v", "--version", "-c", "--check", "--stdout",
     "--compile", "--freestanding", "-b", "--build", "-o", "--output",
     "--cc", "--target", "--quiet", "--verify", "--fix", "--explain", "--json",
-    "--deny-warnings", "--no-warnings", "--why", "--", NULL
+    "--deny-warnings", "--no-warnings", "--why", "--cflags", "--", NULL
 };
 
 /* Consume the value of an option given in the separated form. Values
@@ -74,6 +74,7 @@ cmd_data parse_cmd(int argc, char* argv[]) {
     data.verify = false;
     data.fix = false;
     data.explain = NULL;
+    data.cflags = NULL;
     data.json = false;
     data.deny_warnings = false;
     data.no_warnings = false;
@@ -170,6 +171,16 @@ cmd_data parse_cmd(int argc, char* argv[]) {
                     return data;
                 }
                 data.explain = value;
+                continue;
+            }
+            if (strcmp(arg, "--cflags") == 0) {
+                char *value = NULL;
+                if (!take_value(&i, argc, argv,
+                                "missing flags after --cflags", &value)) {
+                    set_error(&data);
+                    return data;
+                }
+                data.cflags = value;
                 continue;
             }
             if (strcmp(arg, "-b") == 0 || strcmp(arg, "--build") == 0) {
@@ -279,7 +290,8 @@ cmd_data parse_cmd(int argc, char* argv[]) {
     } else if (data.check_only || data.output != NULL || data.to_stdout ||
                data.compile || data.c_compiler != NULL || data.target_triple != NULL ||
                data.freestanding || data.safe || data.verify || data.fix ||
-               data.deny_warnings || data.no_warnings || data.why) {
+               data.deny_warnings || data.no_warnings || data.why ||
+               data.cflags != NULL) {
         ERRLN(ERR_BUILD_FILE_NOT_SPECIFIED);
         set_error(&data);
     } else {

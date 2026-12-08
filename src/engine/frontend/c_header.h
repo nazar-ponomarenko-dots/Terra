@@ -40,4 +40,8 @@ typedef enum {
 tess_c_header_status tess_c_header_scan(const char *header,
                                         tess_c_header_set *set);
 
+/* Adds an include directory used by later scans (for example the `-I` paths
+ * from the command line). The string is copied. */
+void tess_c_header_add_include_dir(const char *dir);
+
 void tess_c_header_set_free(tess_c_header_set *set);

@@ -1596,6 +1596,12 @@ static const char *fn_ret_type_name(c99_codegen *gen, const char *name) {
             return st->as.fn.ret_type;
         }
     }
+    /* Functions auto-imported from C headers have no AST declaration; the
+     * checker publishes their signatures on the program. */
+    for (size_t i = 0; i < gen->program->c_fn_count; i++) {
+        if (strcmp(gen->program->c_fns[i].name, name) == 0)
+            return gen->program->c_fns[i].ret_type;
+    }
     return NULL;
 }
 

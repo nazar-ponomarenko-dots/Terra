@@ -143,6 +143,7 @@ typedef struct {
     bool variadic;
     bool external;
     bool requires_unsafe;
+    bool from_header;   /* auto-imported: C checks the real prototype */
 } tess_fn_entry;
 
 typedef struct {
@@ -823,6 +824,7 @@ static bool fn_table_add(tess_fn_table *t, const char *module, const char *name,
     t->items[t->count].variadic = variadic;
     t->items[t->count].external = external;
     t->items[t->count].requires_unsafe = requires_unsafe;
+    t->items[t->count].from_header = false;
     t->count++;
     return true;
 }
@@ -2685,8 +2687,13 @@ static bool check_fn_call(tess_sema *s, tess_expr *callee, size_t argc,
         report(s, callee->start, callee->end, msg);
         return false;
     }
-    /* Argument types are validated against the declared parameter types. */
-    size_t checked_args = argc < fn->param_count ? argc : fn->param_count;
+    /* Argument types are validated against the declared parameter types.
+     * Header-imported functions are exempt: their Tesseract type names are
+     * approximations of C typedefs, and the included header validates the
+     * real prototype when the generated C is compiled. */
+    size_t checked_args =
+        fn->from_header ? 0
+                        : (argc < fn->param_count ? argc : fn->param_count);
     for (size_t i = 0; i < checked_args; i++) {
         const char *want_name = fn->param_types != NULL
             ? fn->param_types[i] : NULL;
@@ -3622,6 +3629,41 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                                "out of memory while declaring an imported function");
                         return false;
                     }
+                    tess_fn_entry *imported =
+                        fn_table_find(&s->fns, NULL, hfn->name);
+                    if (imported != NULL) imported->from_header = true;
+                    /* Publish the signature for the C code generator, with
+                     * strings owned by the program arena. */
+                    if (s->program->c_fn_count == s->program->c_fn_cap) {
+                        size_t cap = s->program->c_fn_cap == 0 ? 8
+                                                          : s->program->c_fn_cap * 2;
+                        tess_c_fn_type *arr = tess_arena_alloc(
+                            &s->program->arena, cap * sizeof *arr);
+                        if (arr == NULL) {
+                            report(s, st->start, st->end,
+                                   "out of memory while declaring an imported function");
+                            return false;
+                        }
+                        if (s->program->c_fns != NULL)
+                            memcpy(arr, s->program->c_fns,
+                                   s->program->c_fn_count * sizeof *arr);
+                        s->program->c_fns = arr;
+                        s->program->c_fn_cap = cap;
+                    }
+                    char *pub_name = tess_arena_strndup(
+                        &s->program->arena, hfn->name, strlen(hfn->name));
+                    char *pub_ret = hfn->ret_type != NULL
+                        ? tess_arena_strndup(&s->program->arena, hfn->ret_type,
+                                             strlen(hfn->ret_type))
+                        : NULL;
+                    if (pub_name == NULL) {
+                        report(s, st->start, st->end,
+                               "out of memory while declaring an imported function");
+                        return false;
+                    }
+                    s->program->c_fns[s->program->c_fn_count].name = pub_name;
+                    s->program->c_fns[s->program->c_fn_count].ret_type = pub_ret;
+                    s->program->c_fn_count++;
                 }
             }
             if (alias != NULL) {

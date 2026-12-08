@@ -1,9 +1,9 @@
 ![logo](logo.png)
-# Terra - Tesseract Compiler
+# Terra - a Tesseract dialect and compiler
 a fork based on https://github.com/TheTesseractProject/tract
 
-> *Terra* is one of the implementations of the Tesseract language.
-> At this time, this implementation may not comply with Tesseract standards.
+> *Terra* is a dialect of the Tesseract language and a compiler for it.
+> Some parts may not comply with Tesseract standards yet.
 
 > [!WARNING]
 > This project is currently under active development. Features and documentation may change frequently. At the moment the language is not ready for full-fledged work, it is a prototype.
@@ -189,6 +189,7 @@ rm -rf bin/ build/
 | | `--deny-warnings` | Treat warnings as errors |
 | | `--no-warnings` | Silence warnings |
 | | `--why` | Explain each diagnostic in full: what happened, why, and what to do |
+| | `--cflags <flags>` | Extra flags for the C compiler; its `-I` paths also guide the C header scanner |
 | `-q` | `--quiet` | Suppress progress messages |
 | | `--` | Treat all following arguments as paths |
 

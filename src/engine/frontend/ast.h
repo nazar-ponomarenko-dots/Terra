@@ -233,10 +233,20 @@ struct tess_expr {
     } as;
 };
 
+/* A C function imported from a header: its name and return type are also
+ * visible to the C code generator, which needs them to declare results. */
+typedef struct {
+    const char *name;
+    const char *ret_type; /* NULL means void */
+} tess_c_fn_type;
+
 typedef struct {
     tess_stmt **items;
     size_t count;
     bool unsafe_all; /* `unsafe;` at the top of the file */
+    tess_c_fn_type *c_fns;
+    size_t c_fn_count;
+    size_t c_fn_cap;
     tess_arena arena;
 } tess_program;
 

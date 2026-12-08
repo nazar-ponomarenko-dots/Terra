@@ -64,6 +64,7 @@ int main(int argc, char *argv[]) {
                 .deny_warnings = cmd_result.deny_warnings,
                 .no_warnings = cmd_result.no_warnings,
                 .why = cmd_result.why,
+                .cflags = cmd_result.cflags,
             };
             bool build_success = engine_build_file(input_file, cmd_result.path,
                                                    cmd_result.output, &options);

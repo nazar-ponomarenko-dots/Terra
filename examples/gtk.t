@@ -1,35 +1,22 @@
-// Minimal GTK 3 window built through native C interop.
-// Build with: terra --compile examples/gtk.t -o gtk-demo
+// Minimal GTK 3 window built through C header auto-import: the prototypes
+// come straight from `gtk/gtk.h`, so no `extern fn` declarations are needed.
+//
+// Build (the GTK headers need their include path):
+//   terra --compile examples/gtk.t -o gtk-demo \
+//     --cflags "$(pkg-config --cflags gtk+-3.0)"
+
 link "gtk-3";
 link "gobject-2.0";
 
-// Minimal opaque stand-ins so the generated C compiles without the GTK
-// headers; the real definitions come from libgtk-3 at link time.
-struct GtkWidget { dummy: c_int; }
+import "gtk/gtk.h";
 
-extern fn gtk_init(argc: *c_int, argv: ***c_char) -> void;
-extern fn gtk_window_new(window_type: c_int) -> *GtkWidget;
-extern fn gtk_window_set_title(window: *GtkWidget, title: str) -> void;
-extern fn gtk_window_set_default_size(window: *GtkWidget, width: c_int,
-                                      height: c_int) -> void;
-extern fn gtk_container_add(container: *GtkWidget, widget: *GtkWidget) -> void;
-extern fn gtk_box_new(orientation: c_int, spacing: c_int) -> *GtkWidget;
-extern fn gtk_box_pack_start(box: *GtkWidget, child: *GtkWidget,
-                             expand: c_int, fill: c_int,
-                             padding: c_int) -> void;
-extern fn gtk_button_new_with_label(label: str) -> *GtkWidget;
-extern fn gtk_widget_show_all(widget: *GtkWidget) -> void;
-extern fn gtk_main() -> void;
-extern fn gtk_main_quit() -> void;
-extern fn g_signal_connect_data(instance: *GtkWidget, detailed_signal: str,
-                                c_handler: ptr, data: ptr,
-                                destroy_data: ptr, connect_flags: c_int) -> c_ulong;
-
-fn on_hello(widget: *GtkWidget, data: ptr) {
+// GCallback is `void (*)(void)`, so the handlers take no parameters. GTK
+// passes the widget and user data anyway; this minimal demo ignores them.
+fn on_hello() {
     put("Hello from the button!");
 }
 
-fn on_quit(widget: *GtkWidget, data: ptr) {
+fn on_quit() {
     gtk_main_quit();
 }
 
@@ -54,6 +41,5 @@ fn main() {
     g_signal_connect_data(quit, "clicked", &on_quit, null, null, 0);
 
     gtk_widget_show_all(window);
-
     gtk_main();
 }

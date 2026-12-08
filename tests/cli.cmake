@@ -30,7 +30,7 @@ if(NOT LAST_OUT MATCHES ",--\\.")
 endif()
 
 run_expect_ok("${TERRA}" --version)
-if(NOT LAST_OUT MATCHES "Tesseract compiler")
+if(NOT LAST_OUT MATCHES "Tesseract dialect and compiler")
     message(FATAL_ERROR "version output missing description:\n${LAST_OUT}")
 endif()
 

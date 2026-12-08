@@ -38,9 +38,9 @@
 
 #define VERSION_TEXT \
     TERRA " " TERRA_VERSION " (" TERRA_CODENAME ")\n" \
-    "Tesseract compiler (prototype)\n" \
+    "Tesseract dialect and compiler (prototype)\n" \
     "Backend: C99\n" \
-    "Source language: Tesseract\n" \
+    "Source language: Tesseract (Terra dialect)\n" \
     "Built with: " TERRA_COMPILER "\n" \
     "Platform: " TERRA_PLATFORM "\n"
 
@@ -92,7 +92,7 @@
 #define HELP_TEXT "\n"\
 \
 COLOR_BRIGHT_WHITE "About" COLOR_RESET "\n"\
-TERRA " - The " COLOR_BRIGHT_WHITE "Tesseract" COLOR_RESET " compiler.\n"\
+TERRA " - a " COLOR_BRIGHT_WHITE "Tesseract" COLOR_RESET " dialect and compiler.\n"\
 "Lightning-fast compilation and\n"\
 "aggressive optimization for peak performance.\n"\
 "Made with " COLOR_BRIGHT_RED "LOVE" COLOR_RESET " by " COLOR_BRIGHT_WHITE "Tesseract Authors" COLOR_RESET ".\n\n"\
@@ -119,6 +119,8 @@ COLOR_BRIGHT_WHITE "Available options" COLOR_RESET "\n"\
 "    --no-warnings        Silence warnings\n"\
 "    --why                Explain each diagnostic: what happened, why the\n"\
 "                         language works that way, and what to do\n"\
+"    --cflags <flags>     Extra flags for the C compiler (and its -I paths\n"\
+"                         for the C header scanner)\n"\
 "-q, --quiet             Suppress progress messages\n"\
 "    --                  Treat every following argument as a path\n\n"\
 \

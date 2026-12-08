@@ -18,6 +18,7 @@ extern char **environ;
 #include "buffer_manager/buffer_manager.h"
 #include "compiler/c99_codegen.h"
 #include "sema/sema.h"
+#include "frontend/c_header.h"
 #include "constants.h"
 #include "core_diagnostics.h"
 
@@ -61,6 +62,7 @@ static bool compile_generated_program(const char *code, const char *output,
                                      const char *compiler,
                                      const char *target_triple,
                                      bool freestanding,
+                                     const char *cflags,
                                      const tess_program *program) {
 #ifdef _WIN32
     (void)code;
@@ -68,11 +70,20 @@ static bool compile_generated_program(const char *code, const char *output,
     (void)compiler;
     (void)target_triple;
     (void)freestanding;
+    (void)cflags;
     (void)program;
     ERRLN("--compile is currently supported on POSIX systems only");
     return false;
 #else
-    char temp_path[] = "/tmp/terra-source-XXXXXX";
+    const char *tmpdir = getenv("TMPDIR");
+    if (tmpdir == NULL || tmpdir[0] == '\0') tmpdir = "/tmp";
+    char temp_path[512];
+    int temp_len = snprintf(temp_path, sizeof temp_path,
+                            "%s/terra-source-XXXXXX", tmpdir);
+    if (temp_len <= 0 || (size_t)temp_len >= sizeof temp_path) {
+        ERRLN("Temporary directory path is too long");
+        return false;
+    }
     int fd = mkstemp(temp_path);
     if (fd < 0) {
         ERRLN("Unable to create temporary C source file");
@@ -143,18 +154,32 @@ static bool compile_generated_program(const char *code, const char *output,
         : sizeof hardening_flags / sizeof hardening_flags[0];
     size_t extra_options = (target_triple != NULL ? 2u : 0u) +
                            (freestanding ? 3u : 0u) + hardening_count;
-    if (link_count > SIZE_MAX - 11 - extra_options) {
+    size_t cflag_count = 0;
+    if (cflags != NULL) {
+        const char *q = cflags;
+        while (*q != '\0') {
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '\0') break;
+            cflag_count++;
+            while (*q != '\0' && *q != ' ' && *q != '\t') q++;
+        }
+    }
+    if (link_count > SIZE_MAX - 11 - extra_options - cflag_count) {
         unlink(temp_output);
         free(temp_output);
         unlink(temp_path);
         ERRLN("Too many linked libraries");
         return false;
     }
-    char **args = calloc(link_count + 11 + extra_options, sizeof *args);
+    char **args = calloc(link_count + 11 + extra_options + cflag_count,
+                         sizeof *args);
     char **link_args = link_count ? calloc(link_count, sizeof *link_args) : NULL;
-    if (args == NULL || (link_count != 0 && link_args == NULL)) {
+    char *cflags_copy = cflag_count != 0 ? strdup(cflags) : NULL;
+    if (args == NULL || (link_count != 0 && link_args == NULL) ||
+        (cflag_count != 0 && cflags_copy == NULL)) {
         free(args);
         free(link_args);
+        free(cflags_copy);
         unlink(temp_output);
         free(temp_output);
         unlink(temp_path);
@@ -163,6 +188,12 @@ static bool compile_generated_program(const char *code, const char *output,
     }
     size_t n = 0;
     args[n++] = (char *)(compiler != NULL ? compiler : "cc");
+    if (cflags_copy != NULL) {
+        char *save = NULL;
+        for (char *tok = strtok_r(cflags_copy, " \t", &save); tok != NULL;
+             tok = strtok_r(NULL, " \t", &save))
+            args[n++] = tok;
+    }
     args[n++] = "-std=gnu11";
     args[n++] = "-x";
     args[n++] = "c";
@@ -223,6 +254,7 @@ static bool compile_generated_program(const char *code, const char *output,
     }
     for (size_t i = 0; i < link_count; i++) free(link_args[i]);
     free(link_args);
+    free(cflags_copy);
     free(args);
     unlink(temp_path);
     if (spawn_error != 0 || status == -1 || !WIFEXITED(status) ||
@@ -296,6 +328,26 @@ bool engine_build_file(FILE *input_file, const char *input_path,
     }
     core_diagnostics_set_json(opts.json);
     core_diagnostics_set_explain(opts.why);
+
+    /* -I paths from --cflags also guide the C header scanner, so one flag
+     * covers both the compiler and the auto-import. */
+    if (opts.cflags != NULL) {
+        const char *q = opts.cflags;
+        while (*q != '\0') {
+            while (*q == ' ' || *q == '\t') q++;
+            const char *start = q;
+            while (*q != '\0' && *q != ' ' && *q != '\t') q++;
+            size_t len = (size_t)(q - start);
+            if (len > 2 && start[0] == '-' && start[1] == 'I') {
+                char dir[512];
+                size_t copy = len - 2 < sizeof dir - 1 ? len - 2
+                                                       : sizeof dir - 1;
+                memcpy(dir, start + 2, copy);
+                dir[copy] = '\0';
+                tess_c_header_add_include_dir(dir);
+            }
+        }
+    }
 
     if (!input_file) {
         ERRLN(TERRA_ACCESS_ERROR);
@@ -444,7 +496,8 @@ bool engine_build_file(FILE *input_file, const char *input_path,
         bool compiled = compile_generated_program(c99_code, out_path,
                                                    opts.c_compiler,
                                                    opts.target_triple,
-                                                   opts.freestanding, program);
+                                                   opts.freestanding,
+                                                   opts.cflags, program);
         free_generated_code(c99_code);
         tess_program_free(program);
         cleanup_buffer(buffer);

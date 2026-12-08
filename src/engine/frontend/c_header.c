@@ -22,9 +22,9 @@
 #include <sys/stat.h>
 #endif
 
-/* Scan budget: keeps pathological header trees (full desktop stacks) bounded
- * while comfortably covering real library entry headers. */
-#define TESS_C_HEADER_MAX_FILES 256
+/* Scan budget: keeps pathological header trees bounded while covering real
+ * library entry headers. GTK3 alone reaches well past a thousand files. */
+#define TESS_C_HEADER_MAX_FILES 4096
 #define TESS_C_HEADER_MAX_BYTES (32u << 20)
 #define TESS_C_HEADER_MAX_DEPTH 32
 #define TESS_C_HEADER_MAX_FNS 16384
@@ -786,6 +786,24 @@ typedef struct {
     size_t cap;
 } include_roots;
 
+/* Extra roots supplied by the driver (for example -I flags). They live for
+ * the whole process, like the compiler's own configuration. */
+static char *extra_include_dirs[TESS_C_HEADER_MAX_ROOTS];
+static size_t extra_include_count;
+
+void tess_c_header_add_include_dir(const char *dir) {
+    if (dir == NULL || dir[0] == '\0' ||
+        extra_include_count >= TESS_C_HEADER_MAX_ROOTS)
+        return;
+    for (size_t i = 0; i < extra_include_count; i++)
+        if (strcmp(extra_include_dirs[i], dir) == 0) return;
+    size_t len = strlen(dir);
+    char *copy = core_alloc(len + 1);
+    if (copy == NULL) return;
+    memcpy(copy, dir, len + 1);
+    extra_include_dirs[extra_include_count++] = copy;
+}
+
 static void roots_free(include_roots *roots) {
     for (size_t i = 0; i < roots->count; i++) core_free(roots->roots[i]);
     core_free(roots->roots);
@@ -815,6 +833,10 @@ static void roots_add_existing(include_roots *roots, const char *path) {
  * also covers vendored or non-default header trees such as GTK. */
 static void roots_add_discovered(include_roots *roots) {
 #ifndef _WIN32
+    /* Include directories from the driver come first, like -I flags do. */
+    for (size_t i = 0; i < extra_include_count &&
+                     roots->count < TESS_C_HEADER_MAX_ROOTS; i++)
+        roots_add_existing(roots, extra_include_dirs[i]);
     const char *extra = getenv("TERRA_INCLUDE_PATH");
     if (extra != NULL && extra[0] != '\0') {
         const char *at = extra;
