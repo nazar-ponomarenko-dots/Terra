@@ -83,6 +83,9 @@ struct tess_stmt {
             tess_expr *value;
             bool declaration; /* explicitly introduced with `let` */
             char *declared_type;
+            bool compound;           /* `target op= value` */
+            int compound_op;         /* tess_binary_op, stored as int */
+            bool is_const;           /* `const name = value` */
         } assign;
         tess_expr *expr;
         struct {

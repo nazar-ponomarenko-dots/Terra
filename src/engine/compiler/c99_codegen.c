@@ -379,7 +379,8 @@ static void append_array_length(c99_codegen *gen, tess_expr *array) {
 static bool is_float_type_name(const char *name) {
     if (name != NULL && strncmp(name, "volatile ", 9) == 0) name += 9;
     return name != NULL && (strcmp(name, "float") == 0 ||
-        strcmp(name, "f64") == 0 || strcmp(name, "c_float") == 0 ||
+        strcmp(name, "f64") == 0 || strcmp(name, "f32") == 0 ||
+        strcmp(name, "c_float") == 0 ||
         strcmp(name, "c_double") == 0);
 }
 
@@ -710,7 +711,8 @@ static void c99_codegen_assignment_value(c99_codegen *gen,
 
 static const char *float_c_type(const char *name) {
     if (name != NULL && strncmp(name, "volatile ", 9) == 0) name += 9;
-    return strcmp(name, "c_float") == 0 ? "float" : "double";
+    return strcmp(name, "c_float") == 0 || strcmp(name, "f32") == 0
+               ? "float" : "double";
 }
 
 static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
@@ -1137,6 +1139,8 @@ static const char* tess_type_to_c(const char *tess_type) {
         return "int64_t";
     } else if (strcmp(tess_type, "float") == 0 || strcmp(tess_type, "f64") == 0) {
         return "double";
+    } else if (strcmp(tess_type, "f32") == 0) {
+        return "float";
     } else if (strcmp(tess_type, "c_float") == 0) {
         return "float";
     } else if (strcmp(tess_type, "c_double") == 0) {
@@ -1254,6 +1258,7 @@ static bool is_builtin_type_name(const char *tess_type) {
     if (strpbrk(tess_type, "*[") != NULL) return true;
     return strcmp(tess_type, "int") == 0 || strcmp(tess_type, "i32") == 0 ||
            strcmp(tess_type, "float") == 0 || strcmp(tess_type, "f64") == 0 ||
+           strcmp(tess_type, "f32") == 0 ||
            strcmp(tess_type, "c_float") == 0 ||
            strcmp(tess_type, "c_double") == 0 ||
            strcmp(tess_type, "bool") == 0 || strcmp(tess_type, "boolean") == 0 ||
@@ -2947,6 +2952,56 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
         
         case TESS_STMT_ASSIGN: {
             append_indent(gen);
+            if (stmt->as.assign.compound &&
+                stmt->as.assign.target != NULL &&
+                stmt->as.assign.value != NULL) {
+                if (gen->safe ||
+                    (stmt->as.assign.compound_op == TESS_BIN_ADD &&
+                     (expr_is_string_like(gen, stmt->as.assign.target) ||
+                      expr_is_string_like(gen, stmt->as.assign.value)))) {
+                    /* Lower to `target = op(target, value)`: safe mode needs
+                     * the checked helpers, and strings cannot use C `+=`. */
+                    tess_expr *target = stmt->as.assign.target;
+                    const char *target_type = NULL;
+                    if (target->kind == TESS_EXPR_IDENT) {
+                        target_type = get_var_class(gen, target->as.ident);
+                        if (target_type == NULL && gen->current_class != NULL) {
+                            tess_field *field = find_field(
+                                find_class(gen, gen->current_class),
+                                target->as.ident);
+                            if (field != NULL) target_type = field->type;
+                        }
+                    } else if (target->kind == TESS_EXPR_MEMBER) {
+                        target_type = member_field_type(gen, target);
+                    } else if (target->kind == TESS_EXPR_INDEX) {
+                        target_type = expr_element_type(gen,
+                                                        target->as.index.object);
+                    }
+                    c99_codegen_expr(gen, target);
+                    append_str(gen, " = ");
+                    tess_expr bin = {0};
+                    bin.kind = TESS_EXPR_BINARY;
+                    bin.start = target->start;
+                    bin.end = stmt->as.assign.value->end;
+                    bin.as.binary.op = (tess_binary_op)stmt->as.assign.compound_op;
+                    bin.as.binary.lhs = target;
+                    bin.as.binary.rhs = stmt->as.assign.value;
+                    c99_codegen_assignment_value(gen, target_type, &bin);
+                } else {
+                    c99_codegen_expr(gen, stmt->as.assign.target);
+                    switch (stmt->as.assign.compound_op) {
+                        case TESS_BIN_ADD: append_str(gen, " += "); break;
+                        case TESS_BIN_SUB: append_str(gen, " -= "); break;
+                        case TESS_BIN_MUL: append_str(gen, " *= "); break;
+                        case TESS_BIN_DIV: append_str(gen, " /= "); break;
+                        case TESS_BIN_MOD: append_str(gen, " %= "); break;
+                        default: append_str(gen, " = "); break;
+                    }
+                    c99_codegen_expr(gen, stmt->as.assign.value);
+                }
+                append_str(gen, ";\n");
+                break;
+            }
             if (stmt->as.assign.target && stmt->as.assign.value) {
                 const char *target_type = stmt->as.assign.declared_type;
                 if (target_type == NULL &&
@@ -3941,7 +3996,9 @@ static void c99_codegen_generate_main(c99_codegen *gen, tess_program *program) {
     } else {
         for (size_t i = 0; i < program->count; i++) {
             tess_stmt *stmt = program->items[i];
-            if (stmt && stmt->kind != TESS_STMT_CLASS) {
+            if (stmt && stmt->kind != TESS_STMT_CLASS &&
+                !(stmt->kind == TESS_STMT_ASSIGN &&
+                  stmt->as.assign.is_const)) {
                 c99_codegen_stmt(gen, stmt);
             }
         }
@@ -4673,7 +4730,24 @@ static void c99_codegen_collect_modules(c99_codegen *gen, tess_program *program)
     }
 }
 
+static void c99_codegen_generate_globals(c99_codegen *gen,
+                                         tess_program *program) {
+    /* Top-level constants become file-scope declarations so both the user's
+     * `fn main` and top-level statements can see them. */
+    if (gen == NULL || program == NULL) return;
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *st = program->items[i];
+        if (st != NULL && st->kind == TESS_STMT_ASSIGN &&
+            st->as.assign.is_const) {
+            c99_codegen_stmt(gen, st);
+        }
+    }
+}
+
 static char *c99_codegen_run(c99_codegen *gen, tess_program *program) {
+    // Top-level constants are visible to every generated function.
+    c99_codegen_generate_globals(gen, program);
+
     // Generate class definitions (records used runtime helpers)
     c99_codegen_generate_classes(gen, program);
 

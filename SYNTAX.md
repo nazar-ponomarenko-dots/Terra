@@ -68,18 +68,23 @@ fn main() -> int {
 x = 5;              // declare, type inferred (default style)
 let x = 5;          // explicit declaration, type inferred
 let x: int = 5;     // explicit declaration, exact type
+const LIMIT = 3;    // immutable binding
 x = 6;              // assignment
 ```
 
 `x = 5` is the everyday form. `let` exists for readers who want the
 declaration to be visible at a glance, and `let x: T` exists when the exact
-type matters (C ABI widths, slices, pointers, records).
+type matters (C ABI widths, slices, pointers, records). `const` declares a
+name that cannot be reassigned; a top-level `const` must have a constant
+initializer because it becomes a file-scope declaration.
 
 ### Types
 
 ```t
-int            // default integer
-float          // default floating point
+int            // default integer (64-bit)
+float          // default floating point (64-bit, like Python)
+f64            // explicit 64-bit float (== float)
+f32            // 32-bit float (C `float`)
 str            // string
 bool           // boolean
 i8  i16  i32  i64
@@ -215,6 +220,8 @@ a && b  a || b
 *p                  // dereference
 a[i]                // index
 a[start:end]        // slice
+[0.0; 4]            // repeat literal: four zeros
+x += 1;  x -= 1;  x *= 2;  x /= 2;  x %= 2;   // compound assignment
 ```
 
 ### Ternary and if-expression
@@ -423,6 +430,10 @@ file in `examples/` (31 files) and the unit tests. Legend: ✅ implemented,
 | `unsafe fn` | ✅ | the body and the call sites are unchecked boundaries |
 | `asm volatile("...")` | ✅ | |
 | `//`, `/* */`, `///` | ✅ | `///` is lexed as a line comment |
+| `x += 1` and friends | ✅ | checked helpers in `--safe` |
+| `const NAME = value` | ✅ | immutable; top-level constants are file-scope |
+| `[value; count]` | ✅ | count must be an integer literal |
+| `f32` | ✅ | `float` stays 64-bit |
 
 ### Examples
 
@@ -476,6 +487,10 @@ The unit tests embed legacy syntax too (bare classes, `: T` returns, `T*`,
 | 30 | Null pointer | `null` |
 | 31 | Terra module import | `import math;` then `@math.sqrt(...)` |
 | 32 | Entry point | `fn main()` by default; `fn main() -> int` optional |
+| 33 | Compound assignment | `+= -= *= /= %=`, checked in `--safe` |
+| 34 | Constants | `const NAME = value`; immutable, top-level needs a constant initializer |
+| 35 | Repeat literal | `[value; count]` |
+| 36 | Default float | `float` is 64-bit; `f32` is the 32-bit C float |
 
 ## Open questions
 

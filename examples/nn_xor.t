@@ -54,30 +54,30 @@ class Net {
         }
         let out = self.b2;
         for j in 0..4 {
-            out = out + hidden[j] * self.w2[j];
+            out += hidden[j] * self.w2[j];
         }
         return sigmoid(out);
     }
 
     fn predict(x0: float, x1: float) -> float {
-        let hidden: array[float, 4] = [0.0, 0.0, 0.0, 0.0];
+        let hidden: array[float, 4] = [0.0; 4];
         return self.forward(x0, x1, hidden[0:]);
     }
 
     fn train(x0: float, x1: float, target: float, rate: float) -> float {
-        let hidden: array[float, 4] = [0.0, 0.0, 0.0, 0.0];
+        let hidden: array[float, 4] = [0.0; 4];
         let out = self.forward(x0, x1, hidden[0:]);
 
         let err = out - target;
         let delta_out = err * sigmoid_prime(out);
         for j in 0..4 {
             let delta_hidden = delta_out * self.w2[j] * sigmoid_prime(hidden[j]);
-            self.w2[j] = self.w2[j] - rate * delta_out * hidden[j];
-            self.b1[j] = self.b1[j] - rate * delta_hidden;
-            self.w1[0][j] = self.w1[0][j] - rate * delta_hidden * x0;
-            self.w1[1][j] = self.w1[1][j] - rate * delta_hidden * x1;
+            self.w2[j] -= rate * delta_out * hidden[j];
+            self.b1[j] -= rate * delta_hidden;
+            self.w1[0][j] -= rate * delta_hidden * x0;
+            self.w1[1][j] -= rate * delta_hidden * x1;
         }
-        self.b2 = self.b2 - rate * delta_out;
+        self.b2 -= rate * delta_out;
         return err * err;
     }
 }
@@ -96,7 +96,7 @@ fn main() {
     for epoch in 0..5000 {
         loss = 0.0;
         for sample in samples {
-            loss = loss + net.train(sample.x0, sample.x1, sample.target, 0.5);
+            loss += net.train(sample.x0, sample.x1, sample.target, 0.5);
         }
         if (epoch % 1000 == 0) {
             put(f"epoch {epoch}: loss = {loss}");

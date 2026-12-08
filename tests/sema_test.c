@@ -397,6 +397,19 @@ static void test_new_syntax(void) {
     check(sema_ok("unsafe fn raw(p: *i32) -> i32 { return *p; }\nfn main() { }\n"),
           "unsafe fn passes sema");
     check(sema_ok("put(\"a\", 1, 2.5);\n"), "variadic put passes sema");
+    check(sema_ok("fn main() { x = 1; x += 2; put(x); }\n"),
+          "compound assignment passes sema");
+    check(sema_err("fn main() { x += 2; }\n"),
+          "compound assignment needs a declared target");
+    check(sema_ok("const N = 3;\nfn main() { put(N); }\n"), "const passes sema");
+    check(sema_err("fn main() { const N = 1; N = 2; }\n"),
+          "reassigning a const is rejected");
+    check(sema_err("const T = \"a\" + \"b\";\nfn main() { put(T); }\n"),
+          "a top-level const needs a constant initializer");
+    check(sema_ok("fn main() { let a: array[float, 4] = [0.0; 4]; put(a[3]); }\n"),
+          "repeat literal passes sema");
+    check(sema_ok("fn main() { let a: f32 = 1.5; let b: f64 = 2.5; put(a, b); }\n"),
+          "f32 and f64 pass sema");
 }
 
 static void test_verify_analysis(void) {

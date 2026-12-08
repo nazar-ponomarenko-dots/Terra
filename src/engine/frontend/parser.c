@@ -935,6 +935,29 @@ static tess_expr *parse_primary(tess_parser *p) {
             while (p->cur.kind != TESS_TOK_RBRACKET && p->cur.kind != TESS_TOK_EOF) {
                 tess_expr *item = parse_expr(p);
                 if (item == NULL || !vec_push(p, &items, sizeof item, &item)) return NULL;
+                /* [value; count] repeats one value: a compact way to fill an
+                 * array with a default, as in [0.0; 4]. */
+                if (items.count == 1 && p->cur.kind == TESS_TOK_SEMI) {
+                    advance(p);
+                    tess_token count_tok = p->cur;
+                    int64_t count = 0;
+                    if (count_tok.kind != TESS_TOK_INT ||
+                        !parse_int_token(p, count_tok, &count)) {
+                        fail_at(p, "repeat count must be an integer literal",
+                                count_tok.start, count_tok.end);
+                        return NULL;
+                    }
+                    if (count <= 0 || count > (1 << 20)) {
+                        fail_at(p, "repeat count is out of range",
+                                count_tok.start, count_tok.end);
+                        return NULL;
+                    }
+                    advance(p);
+                    items.count = 0;
+                    for (int64_t k = 0; k < count; k++)
+                        if (!vec_push(p, &items, sizeof item, &item)) return NULL;
+                    break;
+                }
                 if (p->cur.kind != TESS_TOK_COMMA) break;
                 advance(p);
             }
@@ -1365,6 +1388,17 @@ static tess_stmt *parse_for_in(tess_parser *p, uint32_t start) {
     return loop;
 }
 
+static bool compound_op_from_token(tess_token_kind kind, tess_binary_op *out) {
+    switch (kind) {
+        case TESS_TOK_PLUS_EQ: *out = TESS_BIN_ADD; return true;
+        case TESS_TOK_MINUS_EQ: *out = TESS_BIN_SUB; return true;
+        case TESS_TOK_STAR_EQ: *out = TESS_BIN_MUL; return true;
+        case TESS_TOK_SLASH_EQ: *out = TESS_BIN_DIV; return true;
+        case TESS_TOK_PERCENT_EQ: *out = TESS_BIN_MOD; return true;
+        default: return false;
+    }
+}
+
 static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == TESS_TOK_KW_UNSAFE) {
         uint32_t start = (uint32_t)p->cur.start;
         advance(p);
@@ -1539,9 +1573,20 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         if (p->cur.kind != TESS_TOK_RPAREN) {
             tess_expr *target = parse_expr(p);
             if (target == NULL) return NULL;
-            if (!expect(p, TESS_TOK_EQ, "`=` in the for step")) return NULL;
-            tess_expr *value = parse_expr(p);
-            if (value == NULL) return NULL;
+            tess_expr *value = NULL;
+            tess_binary_op compound_op;
+            if (compound_op_from_token(p->cur.kind, &compound_op)) {
+                advance(p);
+                tess_expr *rhs = parse_expr(p);
+                if (rhs == NULL) return NULL;
+                value = synthetic_binary(p, compound_op, target, rhs,
+                                         target->start, rhs->end);
+                if (value == NULL) return NULL;
+            } else {
+                if (!expect(p, TESS_TOK_EQ, "`=` in the for step")) return NULL;
+                value = parse_expr(p);
+                if (value == NULL) return NULL;
+            }
             step = new_expr(p, TESS_EXPR_ASSIGN, target->start, value->end);
             if (step == NULL) return NULL;
             step->as.assign.target = target;
@@ -1595,7 +1640,8 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         return stmt;
     }
 
-    bool declaration = p->cur.kind == TESS_TOK_KW_LET;
+    bool is_const = p->cur.kind == TESS_TOK_KW_CONST;
+    bool declaration = p->cur.kind == TESS_TOK_KW_LET || is_const;
     if (declaration) advance(p);
     tess_expr *first = parse_expr(p);
     if (first == NULL) {
@@ -1633,6 +1679,31 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         stmt->as.assign.value = value;
         stmt->as.assign.declaration = declaration;
         stmt->as.assign.declared_type = declared_type;
+        stmt->as.assign.is_const = is_const;
+        return stmt;
+    }
+    tess_binary_op compound_op;
+    if (!declaration && compound_op_from_token(p->cur.kind, &compound_op)) {
+        if (first->kind != TESS_EXPR_IDENT && first->kind != TESS_EXPR_MEMBER &&
+            first->kind != TESS_EXPR_INDEX &&
+            !(first->kind == TESS_EXPR_UNARY &&
+              first->as.unary.op == TESS_UN_DEREFERENCE)) {
+            fail_at(p, "invalid assignment target", first->start, first->end);
+            return NULL;
+        }
+        advance(p);
+        tess_expr *value = parse_expr(p);
+        if (value == NULL) return NULL;
+        if (!expect(p, TESS_TOK_SEMI, "`;` after an assignment")) return NULL;
+        tess_stmt *stmt = new_stmt(p, TESS_STMT_ASSIGN, first->start,
+                                   value->end);
+        if (stmt == NULL) return NULL;
+        stmt->as.assign.target = first;
+        stmt->as.assign.value = value;
+        stmt->as.assign.declaration = false;
+        stmt->as.assign.declared_type = NULL;
+        stmt->as.assign.compound = true;
+        stmt->as.assign.compound_op = compound_op;
         return stmt;
     }
     if (declaration) {

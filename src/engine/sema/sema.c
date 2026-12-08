@@ -36,6 +36,7 @@ typedef struct {
     const char *record_name;
     const char *array_type;
     bool is_parameter;
+    bool is_const;
     bool stack_slice;
     bool untrusted_slice;
     sym_kind    kind;
@@ -284,6 +285,7 @@ static bool scope_define(tess_scope *sc, const char *name, sym_kind kind,
             e->record_name = NULL;
             e->array_type = NULL;
             e->is_parameter = false;
+            e->is_const = false;
             e->stack_slice = false;
             e->untrusted_slice = false;
             e->kind  = kind;
@@ -1242,7 +1244,8 @@ static tess_type type_from_name(tess_sema *s, const char *name,
     }
 
     if (is_c_integer_type(name)) return TYPE_INT;
-    if (strcmp(name, "float") == 0 || strcmp(name, "f64") == 0) return TYPE_FLOAT;
+    if (strcmp(name, "float") == 0 || strcmp(name, "f64") == 0 ||
+        strcmp(name, "f32") == 0) return TYPE_FLOAT;
     if (strcmp(name, "c_float") == 0 || strcmp(name, "c_double") == 0)
         return TYPE_FLOAT;
     if (strcmp(name, "str") == 0 || strcmp(name, "string") == 0) return TYPE_STR;
@@ -1278,6 +1281,7 @@ static bool type_name_known(tess_sema *s, const char *name) {
     }
     if (is_c_integer_type(name) ||
         strcmp(name, "float") == 0 || strcmp(name, "f64") == 0 ||
+        strcmp(name, "f32") == 0 ||
         strcmp(name, "c_float") == 0 || strcmp(name, "c_double") == 0 ||
         strcmp(name, "str") == 0 || strcmp(name, "string") == 0 ||
         strcmp(name, "slice") == 0 || strcmp(name, "terra_slice") == 0 ||
@@ -1484,6 +1488,39 @@ static bool is_lvalue(tess_expr *e) {
     return e != NULL && (e->kind == TESS_EXPR_IDENT ||
                          e->kind == TESS_EXPR_MEMBER || e->kind == TESS_EXPR_INDEX ||
                          (e->kind == TESS_EXPR_UNARY && e->as.unary.op == TESS_UN_DEREFERENCE));
+}
+
+/* True when an expression can initialize a file-scope constant: literals and
+ * operators over them, with no calls or variable reads. */
+static bool expr_is_constant(tess_expr *e) {
+    if (e == NULL) return false;
+    switch (e->kind) {
+        case TESS_EXPR_INT:
+        case TESS_EXPR_FLOAT:
+        case TESS_EXPR_STRING:
+        case TESS_EXPR_BOOL:
+        case TESS_EXPR_NULL:
+            return true;
+        case TESS_EXPR_UNARY:
+            return expr_is_constant(e->as.unary.operand);
+        case TESS_EXPR_BINARY:
+            /* String `+` lowers to a runtime concat() call, which is not a C
+             * constant expression. */
+            if (e->as.binary.op == TESS_BIN_ADD &&
+                ((e->as.binary.lhs != NULL &&
+                  e->as.binary.lhs->kind == TESS_EXPR_STRING) ||
+                 (e->as.binary.rhs != NULL &&
+                  e->as.binary.rhs->kind == TESS_EXPR_STRING)))
+                return false;
+            return expr_is_constant(e->as.binary.lhs) &&
+                   expr_is_constant(e->as.binary.rhs);
+        case TESS_EXPR_TERNARY:
+            return expr_is_constant(e->as.ternary.cond) &&
+                   expr_is_constant(e->as.ternary.then_expr) &&
+                   expr_is_constant(e->as.ternary.else_expr);
+        default:
+            return false;
+    }
 }
 
 /* True for an integer expression that provably evaluates to zero at
@@ -2526,6 +2563,30 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 }
             }
             
+            /* Compound assignment reuses the binary-expression checks: the
+             * target is read and written, so its type must combine with the
+             * value exactly like `target op value`. */
+            if (st->as.assign.compound) {
+                if (target->kind == TESS_EXPR_IDENT &&
+                    scope_lookup(s->scope, target->as.ident) == NULL) {
+                    char msg[256];
+                    snprintf(msg, sizeof msg,
+                             "cannot use a compound assignment on undeclared "
+                             "variable `%s`", target->as.ident);
+                    report(s, target->start, target->end, msg);
+                    return false;
+                }
+                if (!check_expr(s, target)) return false;
+                tess_expr bin = {0};
+                bin.kind = TESS_EXPR_BINARY;
+                bin.start = target->start;
+                bin.end = value->end;
+                bin.as.binary.op = (tess_binary_op)st->as.assign.compound_op;
+                bin.as.binary.lhs = target;
+                bin.as.binary.rhs = value;
+                return check_expr(s, &bin);
+            }
+
             /* Check the value first so its type is known. */
             if (!check_expr(s, value)) return false;
 
@@ -2601,6 +2662,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                                "variable is already declared");
                         return false;
                     }
+                    if (st->as.assign.is_const && s->scope->parent == NULL &&
+                        !expr_is_constant(value)) {
+                        report(s, value->start, value->end,
+                               "a top-level const needs a constant initializer");
+                        return false;
+                    }
                     if (st->as.assign.declared_type &&
                         !type_name_known(s, st->as.assign.declared_type)) {
                         char msg[256];
@@ -2659,6 +2726,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     }
                     sym_entry *declared = scope_lookup_own(
                         s->scope, target->as.ident);
+                    if (declared != NULL && st->as.assign.is_const)
+                        declared->is_const = true;
                     if (declared != NULL)
                         declared->stack_slice =
                             infer_expr_type(s, value) == TYPE_SLICE &&
@@ -2700,6 +2769,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     }
                     sym_entry *declared = scope_lookup_own(
                         s->scope, target->as.ident);
+                    if (declared != NULL && st->as.assign.is_const)
+                        declared->is_const = true;
                     if (declared != NULL)
                         declared->stack_slice =
                             infer_expr_type(s, value) == TYPE_SLICE &&
@@ -2710,6 +2781,14 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                             expr_is_untrusted_slice(s, value);
                 } else {
                     /* Existing variable: enforce assignment compatibility. */
+                    if (visible->is_const) {
+                        char msg[256];
+                        snprintf(msg, sizeof msg,
+                                 "cannot assign to constant `%s`",
+                                 target->as.ident);
+                        report(s, target->start, target->end, msg);
+                        return false;
+                    }
                     tess_type target_type = infer_expr_type(s, target);
                     tess_type value_type = infer_expr_type(s, value);
                     /* A construction value is class-typed even though the

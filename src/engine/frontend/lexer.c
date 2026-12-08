@@ -36,6 +36,7 @@ static tess_token_kind keyword_kind(const tess_lexer *lx, size_t start,
     if (lexeme_is(lx, start, end, "import")) return TESS_TOK_KW_IMPORT;
     if (lexeme_is(lx, start, end, "fn")) return TESS_TOK_KW_FN;
     if (lexeme_is(lx, start, end, "let")) return TESS_TOK_KW_LET;
+    if (lexeme_is(lx, start, end, "const")) return TESS_TOK_KW_CONST;
     if (lexeme_is(lx, start, end, "for")) return TESS_TOK_KW_FOR;
     if (lexeme_is(lx, start, end, "link")) return TESS_TOK_KW_LINK;
     if (lexeme_is(lx, start, end, "break")) return TESS_TOK_KW_BREAK;
@@ -284,14 +285,23 @@ bool tess_lexer_next(tess_lexer *lx, tess_token *out) {
         case ']': return one(lx, out, TESS_TOK_RBRACKET, 1);
         case '?': return one(lx, out, TESS_TOK_QUESTION, 1);
         case '~': return one(lx, out, TESS_TOK_TILDE, 1);
-        case '+': return one(lx, out, TESS_TOK_PLUS, 1);
+        case '+':
+            if (has_next && n == '=') return one(lx, out, TESS_TOK_PLUS_EQ, 2);
+            return one(lx, out, TESS_TOK_PLUS, 1);
         case '-':
             if (has_next && n == '>') return one(lx, out, TESS_TOK_ARROW, 2);
+            if (has_next && n == '=') return one(lx, out, TESS_TOK_MINUS_EQ, 2);
             return one(lx, out, TESS_TOK_MINUS, 1);
-        case '*': return one(lx, out, TESS_TOK_STAR, 1);
-        case '%': return one(lx, out, TESS_TOK_PERCENT, 1);
+        case '*':
+            if (has_next && n == '=') return one(lx, out, TESS_TOK_STAR_EQ, 2);
+            return one(lx, out, TESS_TOK_STAR, 1);
+        case '%':
+            if (has_next && n == '=') return one(lx, out, TESS_TOK_PERCENT_EQ, 2);
+            return one(lx, out, TESS_TOK_PERCENT, 1);
         case '^': return one(lx, out, TESS_TOK_CARET, 1);
-        case '/': return one(lx, out, TESS_TOK_SLASH, 1);
+        case '/':
+            if (has_next && n == '=') return one(lx, out, TESS_TOK_SLASH_EQ, 2);
+            return one(lx, out, TESS_TOK_SLASH, 1);
         case '!':
             if (has_next && n == '=') {
                 return one(lx, out, TESS_TOK_NEQ, 2);
@@ -378,6 +388,11 @@ const char *tess_token_kind_name(tess_token_kind kind) {
         case TESS_TOK_PERCENT: return "`%`";
         case TESS_TOK_SHL: return "`<<`";
         case TESS_TOK_SHR: return "`>>`";
+        case TESS_TOK_PLUS_EQ: return "`+=`";
+        case TESS_TOK_MINUS_EQ: return "`-=`";
+        case TESS_TOK_STAR_EQ: return "`*=`";
+        case TESS_TOK_SLASH_EQ: return "`/=`";
+        case TESS_TOK_PERCENT_EQ: return "`%=`";
         case TESS_TOK_LT: return "`<`";
         case TESS_TOK_LE: return "`<=`";
         case TESS_TOK_GT: return "`>`";
@@ -398,6 +413,7 @@ const char *tess_token_kind_name(tess_token_kind kind) {
         case TESS_TOK_KW_IMPORT: return "`import`";
         case TESS_TOK_KW_FN: return "`fn`";
         case TESS_TOK_KW_LET: return "`let`";
+        case TESS_TOK_KW_CONST: return "`const`";
         case TESS_TOK_KW_FOR: return "`for`";
         case TESS_TOK_KW_LINK: return "`link`";
         case TESS_TOK_KW_BREAK: return "`break`";
