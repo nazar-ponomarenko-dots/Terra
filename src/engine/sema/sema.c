@@ -328,6 +328,11 @@ typedef struct {
     tess_fn_table fns;
     /* Prototypes parsed from imported C headers (`import "x.h"`). */
     tess_c_header_set header_fns;
+    /* First machine-applicable fix found while checking (--fix). */
+    bool has_fix;
+    uint32_t fix_start;
+    uint32_t fix_end;
+    char fix_text[128];
 } tess_sema;
 
 static tess_type type_from_name(tess_sema *s, const char *name,
@@ -349,6 +354,11 @@ static void report(tess_sema *s, uint32_t start, uint32_t end,
         fprintf(stderr, "%s: error: %s\n", name, msg);
         return;
     }
+    if (core_diagnostics_json_mode()) {
+        core_diagnostics_write_json(stderr, name, msg, at);
+        core_located_free(at);
+        return;
+    }
     char *block = core_format_block(name, msg, at);
     if (block == NULL) {
         fprintf(stderr, "%s: error: %s\n", name, msg);
@@ -360,6 +370,169 @@ static void report(tess_sema *s, uint32_t start, uint32_t end,
     if (n == 0 || block[n - 1] != '\n') fputc('\n', stderr);
     core_free(block);
     core_located_free(at);
+}
+
+/* -------------------------------------------------------------------------
+ * Name suggestions for diagnostics
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    const char *needle;
+    const char *best;
+    size_t distance;
+} suggest_best;
+
+/* Levenshtein distance, giving up once every path exceeds `cap`. */
+static size_t edit_distance_capped(const char *a, const char *b, size_t cap) {
+    size_t la = strlen(a), lb = strlen(b);
+    if (la >= 128 || lb >= 128) return cap + 1;
+    if (la > lb + cap || lb > la + cap) return cap + 1;
+    size_t prev[128], cur[128];
+    for (size_t j = 0; j <= lb; j++) prev[j] = j;
+    for (size_t i = 1; i <= la; i++) {
+        cur[0] = i;
+        size_t row_min = cur[0];
+        for (size_t j = 1; j <= lb; j++) {
+            size_t cost = a[i - 1] == b[j - 1] ? 0 : 1;
+            size_t v = prev[j - 1] + cost;
+            if (prev[j] + 1 < v) v = prev[j] + 1;
+            if (cur[j - 1] + 1 < v) v = cur[j - 1] + 1;
+            cur[j] = v;
+            if (v < row_min) row_min = v;
+        }
+        if (row_min > cap) return cap + 1;
+        memcpy(prev, cur, (lb + 1) * sizeof prev[0]);
+    }
+    return prev[lb];
+}
+
+static void suggest_try(suggest_best *st, const char *candidate) {
+    if (candidate == NULL || candidate[0] == '\0') return;
+    size_t len = strlen(candidate);
+    size_t cap = len >= 8 ? 3 : 2;
+    size_t dist = edit_distance_capped(st->needle, candidate, cap);
+    if (dist > cap) return;
+    if (st->best == NULL || dist < st->distance ||
+        (dist == st->distance && strcmp(candidate, st->best) < 0)) {
+        st->best = candidate;
+        st->distance = dist;
+    }
+}
+
+static void suggest_scan_scope(tess_sema *s, suggest_best *st) {
+    for (tess_scope *sc = s->scope; sc != NULL; sc = sc->parent)
+        for (size_t i = 0; i < sc->cap; i++)
+            if (sc->table[i].name != NULL) suggest_try(st, sc->table[i].name);
+}
+
+static void suggest_scan_fns(tess_sema *s, suggest_best *st) {
+    for (size_t i = 0; i < s->fns.count; i++)
+        suggest_try(st, s->fns.items[i].name);
+}
+
+static const char *suggest_scope_name(tess_sema *s, const char *needle) {
+    suggest_best st = {needle, NULL, SIZE_MAX};
+    suggest_scan_scope(s, &st);
+    return st.best;
+}
+
+static const char *suggest_callable(tess_sema *s, const char *needle) {
+    suggest_best st = {needle, NULL, SIZE_MAX};
+    suggest_scan_scope(s, &st);
+    suggest_scan_fns(s, &st);
+    return st.best;
+}
+
+static const char *suggest_member(tess_class *cls, const char *needle) {
+    suggest_best st = {needle, NULL, SIZE_MAX};
+    if (cls == NULL) return NULL;
+    for (size_t i = 0; i < cls->field_count; i++)
+        suggest_try(&st, cls->fields[i].name);
+    for (size_t i = 0; i < cls->method_count; i++)
+        suggest_try(&st, cls->methods[i].name);
+    return st.best;
+}
+
+static const char *suggest_str_method(const char *needle) {
+    suggest_best st = {needle, NULL, SIZE_MAX};
+    for (size_t i = 0; i < sizeof str_methods / sizeof str_methods[0]; i++)
+        suggest_try(&st, str_methods[i].name);
+    return st.best;
+}
+
+static const char *suggest_c_function(tess_sema *s, const char *needle) {
+    suggest_best st = {needle, NULL, SIZE_MAX};
+    for (size_t i = 0; i < s->header_fns.fn_count; i++)
+        suggest_try(&st, s->header_fns.fns[i].name);
+    return st.best;
+}
+
+static const char *suggest_type(tess_sema *s, const char *needle) {
+    static const char *const primitives[] = {
+        "int", "float", "str", "bool", "i8", "u8", "i16", "u16", "i32",
+        "u32", "i64", "u64", "slice", "array", "ptr", "void", "null", NULL
+    };
+    suggest_best st = {needle, NULL, SIZE_MAX};
+    for (size_t i = 0; primitives[i] != NULL; i++)
+        suggest_try(&st, primitives[i]);
+    for (tess_scope *sc = s->scope; sc != NULL; sc = sc->parent)
+        for (size_t i = 0; i < sc->cap; i++)
+            if (sc->table[i].name != NULL && sc->table[i].kind == SYM_CLASS)
+                suggest_try(&st, sc->table[i].name);
+    for (size_t i = 0; i < s->program->count; i++) {
+        tess_stmt *item = s->program->items[i];
+        if (item != NULL && item->kind == TESS_STMT_RECORD &&
+            item->as.record_decl)
+            suggest_try(&st, item->as.record_decl->name);
+    }
+    return st.best;
+}
+
+/* Reports `base` and, when a close name exists, appends the suggestion. With
+ * `allow_fix` the suggested replacement is recorded for --fix. */
+static void report_with_hint(tess_sema *s, uint32_t start, uint32_t end,
+                             bool allow_fix, uint32_t fix_start,
+                             uint32_t fix_end, const char *code,
+                             const char *base, const char *suggestion) {
+    char msg[640];
+    int n = snprintf(msg, sizeof msg, "%s%s%s", code != NULL ? code : "",
+                     code != NULL ? ": " : "", base);
+    if (n < 0) n = 0;
+    if ((size_t)n >= sizeof msg) n = (int)sizeof msg - 1;
+    if (suggestion != NULL && suggestion[0] != '\0')
+        snprintf(msg + n, sizeof msg - (size_t)n, "; did you mean `%s`?",
+                 suggestion);
+    if (allow_fix && suggestion != NULL && suggestion[0] != '\0' &&
+        !s->failed && !s->has_fix && fix_start < fix_end) {
+        s->has_fix = true;
+        s->fix_start = fix_start;
+        s->fix_end = fix_end;
+        snprintf(s->fix_text, sizeof s->fix_text, "%s", suggestion);
+    }
+    report(s, start, end, msg);
+}
+
+/* Suggests and records a fix that replaces exactly the reported span. */
+static void report_suggestion(tess_sema *s, uint32_t start, uint32_t end,
+                              const char *code, const char *base,
+                              const char *suggestion) {
+    report_with_hint(s, start, end, true, start, end, code, base, suggestion);
+}
+
+/* Suggests without offering an automatic replacement. */
+static void report_hint(tess_sema *s, uint32_t start, uint32_t end,
+                        const char *code, const char *base,
+                        const char *suggestion) {
+    report_with_hint(s, start, end, false, 0, 0, code, base, suggestion);
+}
+
+/* Span of the trailing name inside a member expression `object.name`. */
+static void member_name_span(tess_expr *e, uint32_t *start, uint32_t *end) {
+    *start = e->end;
+    *end = e->end;
+    if (e->kind != TESS_EXPR_MEMBER || e->as.member.name == NULL) return;
+    size_t len = strlen(e->as.member.name);
+    if (len <= e->end) *start = e->end - (uint32_t)len;
 }
 
 /* Scopes themselves live on the C stack; their symbol tables are heap-backed
@@ -1375,7 +1548,7 @@ static bool check_c_module_member(tess_sema *s, tess_expr *e) {
     if (fn_table_find(&s->fns, NULL, name) != NULL) return true;
     char msg[256];
     snprintf(msg, sizeof msg, "unknown member `%s` of C module (declare it with `extern fn`)", name);
-    report(s, e->start, e->end, msg);
+    report_hint(s, e->start, e->end, "E1006", msg, suggest_c_function(s, name));
     return false;
 }
 
@@ -1399,7 +1572,8 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
             if (sym == NULL) {
                 char msg[256];
                 snprintf(msg, sizeof msg, "undefined name `%s`", e->as.ident);
-                report(s, e->start, e->end, msg);
+                report_suggestion(s, e->start, e->end, "E1001", msg,
+                                  suggest_scope_name(s, e->as.ident));
                 return false;
             }
             return true;
@@ -1473,10 +1647,14 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     }
                     if (field == NULL && method == NULL && !pseudo) {
                         char msg[256];
+                        uint32_t fix_start, fix_end;
+                        member_name_span(e, &fix_start, &fix_end);
                         snprintf(msg, sizeof msg,
                                  "class `%s` has no member `%s`",
                                  cls->name, member);
-                        report(s, e->start, e->end, msg);
+                        report_with_hint(s, e->start, e->end, true, fix_start,
+                                         fix_end, "E1003", msg,
+                                         suggest_member(cls, member));
                         return false;
                     }
                     if (method != NULL && field == NULL &&
@@ -1785,7 +1963,8 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     char msg[256];
                     snprintf(msg, sizeof msg, "undefined function `%s`",
                              callee->as.ident);
-                    report(s, callee->start, callee->end, msg);
+                    report_suggestion(s, callee->start, callee->end, "E1002", msg,
+                                      suggest_callable(s, callee->as.ident));
                     return false;
                 }
             } else if (callee->kind == TESS_EXPR_MEMBER &&
@@ -1828,7 +2007,9 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     snprintf(msg, sizeof msg,
                              "unknown member `%s` of C module (declare it with `extern fn`)",
                              callee->as.member.name ? callee->as.member.name : "");
-                    report(s, callee->start, callee->end, msg);
+                    report_hint(s, callee->start, callee->end, "E1006", msg,
+                                suggest_c_function(
+                                    s, callee->as.member.name));
                     return false;
                 }
             } else if (callee->kind == TESS_EXPR_MEMBER) {
@@ -1874,10 +2055,14 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                                strcmp(mname, "new") != 0 &&
                                strcmp(mname, "init") != 0) {
                         char msg[256];
+                        uint32_t fix_start, fix_end;
+                        member_name_span(callee, &fix_start, &fix_end);
                         snprintf(msg, sizeof msg,
                                  "class `%s` has no member `%s`",
                                  cls->name, mname);
-                        report(s, e->start, e->end, msg);
+                        report_with_hint(s, e->start, e->end, true, fix_start,
+                                         fix_end, "E1003", msg,
+                                         suggest_member(cls, mname));
                         return false;
                     }
                 } else if (mname != NULL &&
@@ -1886,8 +2071,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     const str_method_entry *sm = str_method_lookup(mname);
                     if (sm == NULL) {
                         char msg[256];
+                        uint32_t fix_start, fix_end;
+                        member_name_span(callee, &fix_start, &fix_end);
                         snprintf(msg, sizeof msg, "str has no method `%s`", mname);
-                        report(s, callee->start, callee->end, msg);
+                        report_with_hint(s, callee->start, callee->end, true,
+                                         fix_start, fix_end, "E1004", msg,
+                                         suggest_str_method(mname));
                         return false;
                     }
                     if (e->as.call.arg_count != sm->arity) {
@@ -2389,7 +2578,11 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     }
                     if (st->as.assign.declared_type &&
                         !type_name_known(s, st->as.assign.declared_type)) {
-                        report(s, st->start, st->end, "unknown declared variable type");
+                        char msg[256];
+                        snprintf(msg, sizeof msg, "unknown type `%s`",
+                                 st->as.assign.declared_type);
+                        report_hint(s, st->start, st->end, "E1005", msg,
+                                    suggest_type(s, st->as.assign.declared_type));
                         return false;
                     }
                     tess_type var_type = st->as.assign.declared_type
@@ -2793,7 +2986,9 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                              "unknown type `%s` for field `%s`",
                              cls->fields[i].type ? cls->fields[i].type : "?",
                              cls->fields[i].name);
-                    report(s, cls->fields[i].start, cls->fields[i].end, msg);
+                    report_hint(s, cls->fields[i].start, cls->fields[i].end,
+                                "E1005", msg,
+                                suggest_type(s, cls->fields[i].type));
                     return false;
                 }
             }
@@ -2874,7 +3069,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                                  "unknown type `%s` for parameter `%s`",
                                  m->params[j].type ? m->params[j].type : "?",
                                  m->params[j].name);
-                        report(s, m->start, m->end, msg);
+                        report_hint(s, m->start, m->end, "E1005", msg,
+                                    suggest_type(s, m->params[j].type));
                         pop_scope(s);
                         s->current_class = saved_class;
                         return false;
@@ -3171,7 +3367,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     char msg[256];
                     snprintf(msg, sizeof msg, "unknown type `%s` for parameter `%s`",
                              param->type ? param->type : "?", param->name);
-                    report(s, st->start, st->end, msg);
+                    report_hint(s, st->start, st->end, "E1005", msg,
+                                suggest_type(s, param->type));
                     pop_scope(s);
                     return false;
                 }
@@ -3521,7 +3718,7 @@ static void flow_check_index(flow_state *f, tess_expr *e) {
     if (idx.hi < 0 || idx.lo >= len) {
         char msg[200];
         snprintf(msg, sizeof msg,
-                 "index is always out of bounds for a sequence of length %lld",
+                 "E2001: index is always out of bounds for a sequence of length %lld",
                  (long long)len);
         report(f->s, e->as.index.index->start, e->as.index.index->end, msg);
     }
@@ -3553,18 +3750,18 @@ static flow_interval flow_eval(flow_state *f, tess_expr *e) {
                 case TESS_BIN_DIV:
                     if (r.known && r.lo == 0 && r.hi == 0)
                         report(f->s, e->start, e->end,
-                               "division by zero is guaranteed here");
+                               "E2002: division by zero is guaranteed here");
                     return flow_div_iv(l, r);
                 case TESS_BIN_MOD:
                     if (r.known && r.lo == 0 && r.hi == 0)
                         report(f->s, e->start, e->end,
-                               "division by zero is guaranteed here");
+                               "E2002: division by zero is guaranteed here");
                     return flow_top();
                 case TESS_BIN_SHL:
                 case TESS_BIN_SHR:
                     if (r.known && (r.hi < 0 || r.lo >= 64))
                         report(f->s, e->start, e->end,
-                               "shift count is out of range");
+                               "E2003: shift count is out of range");
                     return flow_top();
                 default:
                     return flow_top();
@@ -3945,6 +4142,14 @@ static void flow_run_program(tess_sema *s, tess_program *program) {
 
 bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
                          const char *path, bool safe_mode, bool verify_mode) {
+    return tess_sema_check_mode_fix(program, src, srclen, path, safe_mode,
+                                    verify_mode, NULL);
+}
+
+bool tess_sema_check_mode_fix(tess_program *program, const char *src,
+                              size_t srclen, const char *path, bool safe_mode,
+                              bool verify_mode, tess_fix *fix) {
+    if (fix != NULL) fix->valid = false;
     if (program == NULL) return false;
 
     tess_sema s = {0};
@@ -4046,6 +4251,13 @@ bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
     }
 
     if (!s.failed && verify_mode) flow_run_program(&s, program);
+
+    if (fix != NULL && s.failed && s.has_fix) {
+        fix->valid = true;
+        fix->start = s.fix_start;
+        fix->end = s.fix_end;
+        memcpy(fix->replacement, s.fix_text, sizeof fix->replacement);
+    }
 
     bool ok = !s.failed;
     pop_scope(&s);

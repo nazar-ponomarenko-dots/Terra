@@ -6,6 +6,7 @@ typedef enum {
     ERROR,
     HELP,
     VERSION,
+    EXPLAIN,
     BUILD_FILE
 } cmd_action;
 
@@ -21,6 +22,9 @@ typedef struct {
     bool freestanding;
     bool safe;        /* --safe: runtime-checked arithmetic and indexing */
     bool verify;      /* --verify: static interval analysis diagnostics  */
+    bool fix;         /* --fix: apply the first suggested source fix     */
+    char *explain;    /* --explain <code>: print the error explanation    */
+    bool json;        /* --json: machine-readable diagnostics            */
     bool quiet;       /* -q/--quiet: suppress progress messages          */
 } cmd_data;
 

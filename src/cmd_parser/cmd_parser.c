@@ -15,7 +15,8 @@ static void set_error(cmd_data *data) {
 static const char *const known_options[] = {
     "-h", "--help", "-v", "--version", "-c", "--check", "--stdout",
     "--compile", "--freestanding", "-b", "--build", "-o", "--output",
-    "--cc", "--target", "--quiet", "--verify", "--", NULL
+    "--cc", "--target", "--quiet", "--verify", "--fix", "--explain", "--json",
+    "--", NULL
 };
 
 /* Consume the value of an option given in the separated form. Values
@@ -71,6 +72,9 @@ cmd_data parse_cmd(int argc, char* argv[]) {
     data.freestanding = false;
     data.safe = false;
     data.verify = false;
+    data.fix = false;
+    data.explain = NULL;
+    data.json = false;
     data.quiet = false;
 
     if (argc <= 1) {
@@ -132,6 +136,25 @@ cmd_data parse_cmd(int argc, char* argv[]) {
             }
             if (strcmp(arg, "--verify") == 0) {
                 data.verify = true;
+                continue;
+            }
+            if (strcmp(arg, "--fix") == 0) {
+                data.fix = true;
+                continue;
+            }
+            if (strcmp(arg, "--json") == 0) {
+                data.json = true;
+                continue;
+            }
+            if (strcmp(arg, "--explain") == 0) {
+                char *value = NULL;
+                if (!take_value(&i, argc, argv,
+                                "missing error code after --explain",
+                                &value)) {
+                    set_error(&data);
+                    return data;
+                }
+                data.explain = value;
                 continue;
             }
             if (strcmp(arg, "-b") == 0 || strcmp(arg, "--build") == 0) {
@@ -230,7 +253,9 @@ cmd_data parse_cmd(int argc, char* argv[]) {
         }
     }
 
-    if (want_version) {
+    if (data.explain != NULL) {
+        data.action = EXPLAIN;
+    } else if (want_version) {
         data.action = VERSION;
     } else if (want_help) {
         data.action = HELP;
@@ -238,7 +263,7 @@ cmd_data parse_cmd(int argc, char* argv[]) {
         data.action = BUILD_FILE;
     } else if (data.check_only || data.output != NULL || data.to_stdout ||
                data.compile || data.c_compiler != NULL || data.target_triple != NULL ||
-               data.freestanding || data.safe || data.verify) {
+               data.freestanding || data.safe || data.verify || data.fix) {
         ERRLN(ERR_BUILD_FILE_NOT_SPECIFIED);
         set_error(&data);
     } else {

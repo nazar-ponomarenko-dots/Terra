@@ -42,5 +42,19 @@ bool tess_sema_check(tess_program *program, const char *src, size_t srclen,
 bool tess_sema_check_mode(tess_program *program, const char *src, size_t srclen,
                           const char *path, bool safe_mode, bool verify_mode);
 
+/* Machine-applicable source replacement suggested by the checker. */
+typedef struct {
+    bool valid;
+    unsigned long start;
+    unsigned long end;
+    char replacement[128];
+} tess_fix;
+
+/* Like tess_sema_check_mode, and fills `fix` with the first suggested
+ * replacement when the program is rejected because of a misspelled name. */
+bool tess_sema_check_mode_fix(tess_program *program, const char *src,
+                              size_t srclen, const char *path, bool safe_mode,
+                              bool verify_mode, tess_fix *fix);
+
 /* Get inferred type name for an expression (for diagnostics) */
 const char* tess_sema_type_name(tess_expr_kind kind, const char *class_name);

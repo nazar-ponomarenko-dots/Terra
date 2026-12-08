@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "core_json.h"
 
@@ -47,5 +48,14 @@ core_json_value *core_diagnostics_json(const char *path, const char *message,
 
 /* Static hint whose prefix matches `message`, or NULL. */
 const char *core_get_hint(const char *message);
+
+/* Global switch for machine-readable diagnostics (`--json`). */
+void core_diagnostics_set_json(bool enabled);
+bool core_diagnostics_json_mode(void);
+
+/* Writes the JSON form of one diagnostic to `out` (single line). */
+void core_diagnostics_write_json(FILE *out, const char *path,
+                                 const char *message,
+                                 const core_located *at);
 
 #endif /* CORE_DIAGNOSTICS_H */

@@ -183,3 +183,98 @@ file(READ "${dash_file}" dash_content)
 if(NOT dash_content MATCHES "int main")
     message(FATAL_ERROR "-o <path starting with '-'> produced wrong content")
 endif()
+
+# --- Diagnostics coverage ---------------------------------------------------
+# Suggestions, error codes, --verify, --fix, --explain and multi-error
+# recovery.
+
+set(DIAG_DIR "${WORK}/diag")
+file(MAKE_DIRECTORY "${DIAG_DIR}")
+
+# A misspelled name suggests the real one and carries an error code.
+set(typo_source "${DIAG_DIR}/typo.t")
+file(WRITE "${typo_source}" "fn main() { let count = 5; put(coun); }\n")
+execute_process(COMMAND "${TERRA}" --check "${typo_source}"
+    RESULT_VARIABLE typo_result
+    OUTPUT_VARIABLE typo_out
+    ERROR_VARIABLE typo_err)
+if(typo_result EQUAL 0)
+    message(FATAL_ERROR "misspelled name was accepted")
+endif()
+if(NOT typo_err MATCHES "E1001" OR NOT typo_err MATCHES "did you mean `count`")
+    message(FATAL_ERROR "missing suggestion or code for a misspelled name:\n${typo_err}")
+endif()
+
+# --fix rewrites the source with the suggested name.
+set(fix_source "${DIAG_DIR}/fix.t")
+file(WRITE "${fix_source}" "fn main() { let count = 5; put(coun); }\n")
+execute_process(COMMAND "${TERRA}" --fix "${fix_source}" --quiet
+    RESULT_VARIABLE fix_result)
+if(NOT fix_result EQUAL 0)
+    message(FATAL_ERROR "--fix failed (${fix_result})")
+endif()
+file(READ "${fix_source}" fixed_text)
+if(NOT fixed_text MATCHES "put\\(count\\)")
+    message(FATAL_ERROR "--fix did not rewrite the source:\n${fixed_text}")
+endif()
+
+# --verify proves a constant out-of-bounds index; without it the program is
+# accepted (the runtime check would catch it).
+set(verify_source "${DIAG_DIR}/verify.t")
+file(WRITE "${verify_source}" "fn main() { let a = [1, 2, 3]; put(a[5]); }\n")
+execute_process(COMMAND "${TERRA}" --check "${verify_source}"
+    RESULT_VARIABLE noverify_result)
+if(NOT noverify_result EQUAL 0)
+    message(FATAL_ERROR "plain --check rejected a constant index")
+endif()
+execute_process(COMMAND "${TERRA}" --check --verify "${verify_source}"
+    RESULT_VARIABLE verify_result
+    OUTPUT_VARIABLE verify_out
+    ERROR_VARIABLE verify_err)
+if(verify_result EQUAL 0)
+    message(FATAL_ERROR "--verify accepted a constant out-of-bounds index")
+endif()
+if(NOT verify_err MATCHES "E2001")
+    message(FATAL_ERROR "--verify did not report E2001:\n${verify_err}")
+endif()
+
+# Parse recovery reports more than one independent error.
+set(recover_source "${DIAG_DIR}/recover.t")
+file(WRITE "${recover_source}"
+    "fn main() {\n    let x = ;\n    let y = 2;\n    put(y)\n}\n")
+execute_process(COMMAND "${TERRA}" --check "${recover_source}"
+    RESULT_VARIABLE recover_result
+    OUTPUT_VARIABLE recover_out
+    ERROR_VARIABLE recover_err)
+if(recover_result EQUAL 0)
+    message(FATAL_ERROR "broken program was accepted")
+endif()
+string(REGEX MATCHALL "error:" recover_errors "${recover_err}")
+list(LENGTH recover_errors recover_count)
+if(recover_count LESS 2)
+    message(FATAL_ERROR "expected several recovered errors, got ${recover_count}:\n${recover_err}")
+endif()
+
+# --explain documents a known code and rejects an unknown one.
+run_expect_ok("${TERRA}" --explain E1001)
+if(NOT LAST_OUT MATCHES "E1001: undefined name")
+    message(FATAL_ERROR "--explain E1001 printed no explanation:\n${LAST_OUT}")
+endif()
+execute_process(COMMAND "${TERRA}" --explain E9999
+    RESULT_VARIABLE explain_result)
+if(explain_result EQUAL 0)
+    message(FATAL_ERROR "--explain accepted an unknown code")
+endif()
+
+# --json emits one machine-readable object per diagnostic on stderr.
+execute_process(COMMAND "${TERRA}" --check --json --quiet "${typo_source}"
+    RESULT_VARIABLE json_result
+    OUTPUT_VARIABLE json_out
+    ERROR_VARIABLE json_err)
+if(json_result EQUAL 0)
+    message(FATAL_ERROR "--json accepted the broken program")
+endif()
+if(NOT json_err MATCHES "\"path\"" OR NOT json_err MATCHES "\"message\"" OR
+   NOT json_err MATCHES "E1001")
+    message(FATAL_ERROR "--json did not emit a structured diagnostic:\n${json_err}")
+endif()

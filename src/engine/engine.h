@@ -14,6 +14,8 @@ typedef struct {
     bool freestanding;
     bool safe;       /* runtime-checked arithmetic and indexing */
     bool verify;     /* static interval analysis diagnostics */
+    bool fix;        /* apply the first suggested source fix */
+    bool json;       /* machine-readable diagnostics */
 } terra_build_options;
 
 bool engine_build_file(FILE *input_file, const char *input_path,

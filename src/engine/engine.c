@@ -19,6 +19,7 @@ extern char **environ;
 #include "compiler/c99_codegen.h"
 #include "sema/sema.h"
 #include "constants.h"
+#include "core_diagnostics.h"
 
 /* Progress messages go to stdout by default, but they must never mix into the
  * generated C when the caller asked for --stdout output. */
@@ -293,6 +294,7 @@ bool engine_build_file(FILE *input_file, const char *input_path,
     if (options != NULL) {
         opts = *options;
     }
+    core_diagnostics_set_json(opts.json);
 
     if (!input_file) {
         ERRLN(TERRA_ACCESS_ERROR);
@@ -332,7 +334,45 @@ bool engine_build_file(FILE *input_file, const char *input_path,
         }
     }
 
-    tess_program *program = tess_parse(buffer, file_size, input_path);
+    tess_program *program;
+
+    /* --fix: apply the first machine-applicable suggestion to the source and
+     * stop. It is a repair mode, not a build mode. */
+    if (opts.fix) {
+        tess_program *fix_program = tess_parse(buffer, file_size, input_path);
+        if (!fix_program) {
+            cleanup_buffer(buffer);
+            return false;
+        }
+        tess_fix fix = {0};
+        bool fix_ok = tess_sema_check_mode_fix(fix_program, buffer, file_size,
+                                               input_path, opts.safe,
+                                               opts.verify, &fix);
+        tess_program_free(fix_program);
+        if (fix_ok) {
+            cleanup_buffer(buffer);
+            return true;
+        }
+        if (!fix.valid) {
+            cleanup_buffer(buffer);
+            return false;
+        }
+        FILE *rewrite = fopen(input_path, "w");
+        if (rewrite == NULL) {
+            cleanup_buffer(buffer);
+            return false;
+        }
+        fwrite(buffer, 1, fix.start, rewrite);
+        fwrite(fix.replacement, 1, strlen(fix.replacement), rewrite);
+        fwrite(buffer + fix.end, 1, file_size - fix.end, rewrite);
+        fclose(rewrite);
+        if (!opts.quiet)
+            printf("Fixed `%s` in %s\n", fix.replacement, input_path);
+        cleanup_buffer(buffer);
+        return true;
+    }
+
+    program = tess_parse(buffer, file_size, input_path);
     if (!program) {
         cleanup_buffer(buffer);
         return false;

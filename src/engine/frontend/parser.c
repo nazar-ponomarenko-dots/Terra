@@ -20,6 +20,14 @@ typedef struct {
     size_t cap;
 } tess_vec;
 
+/* One recovered parse error. Kept in the program arena, in source order. */
+typedef struct tess_parse_error {
+    struct tess_parse_error *next;
+    uint32_t start;
+    uint32_t end;
+    char message[256];
+} tess_parse_error;
+
 typedef struct {
     const char *src;
     size_t len;
@@ -31,6 +39,9 @@ typedef struct {
     char message[256];
     uint32_t err_start;
     uint32_t err_end;
+    tess_parse_error *errors;
+    tess_parse_error *errors_tail;
+    size_t error_count;
     tess_program *program;
     int depth;
 } tess_parser;
@@ -57,6 +68,22 @@ static bool fail_at(tess_parser *p, const char *message, size_t start,
     }
     p->err_start = (uint32_t)start;
     p->err_end = (uint32_t)end;
+    /* Keep a bounded list of errors so the driver can report several
+     * independent mistakes in one run instead of only the first. */
+    if (p->error_count < 16) {
+        tess_parse_error *err =
+            tess_arena_alloc(&p->program->arena, sizeof *err);
+        if (err != NULL) {
+            err->next = NULL;
+            err->start = p->err_start;
+            err->end = p->err_end;
+            snprintf(err->message, sizeof err->message, "%s", p->message);
+            if (p->errors_tail != NULL) p->errors_tail->next = err;
+            else p->errors = err;
+            p->errors_tail = err;
+            p->error_count++;
+        }
+    }
     return false;
 }
 
@@ -114,6 +141,28 @@ static void advance(tess_parser *p) {
         tok.end = p->len;
     }
     p->next = tok;
+}
+
+/* After a failed statement, skip to the next statement boundary so parsing
+ * can continue and report more than one independent error. Inside a block we
+ * stop before the closing brace; at the top level we consume it. */
+static void parser_recover(tess_parser *p, bool stop_at_brace) {
+    p->failed = false;
+    int depth = 0;
+    while (p->cur.kind != TESS_TOK_EOF) {
+        if (depth == 0 && p->cur.kind == TESS_TOK_SEMI) {
+            advance(p);
+            return;
+        }
+        if (depth == 0 && p->cur.kind == TESS_TOK_RBRACE) {
+            if (stop_at_brace) return;
+            advance(p);
+            return;
+        }
+        if (p->cur.kind == TESS_TOK_LBRACE) depth++;
+        else if (p->cur.kind == TESS_TOK_RBRACE && depth > 0) depth--;
+        advance(p);
+    }
 }
 
 static void token_desc(const tess_parser *p, tess_token tok, char *buf,
@@ -1144,11 +1193,13 @@ static tess_stmt *parse_block_body(tess_parser *p) {
     uint32_t start = (uint32_t)p->cur.start;
     if (!expect(p, TESS_TOK_LBRACE, "`{` to open a block")) return NULL;
     tess_vec items = {0};
-    while (!p->failed && p->cur.kind != TESS_TOK_RBRACE &&
+    while (p->cur.kind != TESS_TOK_RBRACE &&
            p->cur.kind != TESS_TOK_EOF) {
         tess_stmt *stmt = parse_statement(p);
         if (stmt == NULL) {
-            return NULL;
+            if (!p->failed) break;
+            parser_recover(p, true);
+            continue;
         }
         if (stmt->kind != TESS_STMT_EMPTY) {
             if (!vec_push(p, &items, sizeof stmt, &stmt)) {
@@ -1157,6 +1208,7 @@ static tess_stmt *parse_block_body(tess_parser *p) {
         }
     }
     uint32_t end = (uint32_t)p->cur.end;
+    if (p->failed) return NULL;
     if (!expect(p, TESS_TOK_RBRACE, "`}` to close the block")) {
         return NULL;
     }
@@ -2033,6 +2085,11 @@ static void report_error(const char *src, size_t srclen, const char *path,
         fprintf(stderr, "%s: error: %s\n", name, message);
         return;
     }
+    if (core_diagnostics_json_mode()) {
+        core_diagnostics_write_json(stderr, name, message, at);
+        core_located_free(at);
+        return;
+    }
     char *block = core_format_block(name, message, at);
     if (block == NULL) {
         fprintf(stderr, "%s: error: %s\n", name, message);
@@ -2088,7 +2145,7 @@ tess_program *tess_parse(const char *src, size_t len, const char *path) {
     tess_vec items = {0};
     /* Top-level dispatch is explicit because class declarations, imports and
      * functions have dedicated syntax that is not a regular statement. */
-    while (!p.failed && p.cur.kind != TESS_TOK_EOF) {
+    while (p.cur.kind != TESS_TOK_EOF) {
         tess_stmt *stmt = NULL;
         if (p.cur.kind == TESS_TOK_KW_IMPORT) {
             stmt = parse_import(&p);
@@ -2106,7 +2163,9 @@ tess_program *tess_parse(const char *src, size_t len, const char *path) {
             stmt = is_class ? parse_class(&p) : parse_statement(&p);
         }
         if (stmt == NULL) {
-            break;
+            if (!p.failed) break;
+            parser_recover(&p, false);
+            continue;
         }
         if (stmt->kind != TESS_STMT_EMPTY) {
             if (!vec_push(&p, &items, sizeof stmt, &stmt)) {
@@ -2115,8 +2174,9 @@ tess_program *tess_parse(const char *src, size_t len, const char *path) {
         }
     }
 
-    if (p.failed) {
-        report_error(source, len, path, p.err_start, p.err_end, p.message);
+    if (p.errors != NULL || p.failed) {
+        for (tess_parse_error *err = p.errors; err != NULL; err = err->next)
+            report_error(source, len, path, err->start, err->end, err->message);
         tess_program_free(program);
         core_free(source);
         return NULL;

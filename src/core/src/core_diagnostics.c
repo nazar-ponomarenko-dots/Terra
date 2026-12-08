@@ -2,7 +2,26 @@
 
 #include "core_alloc.h"
 
+#include <stdio.h>
 #include <string.h>
+
+static bool json_mode;
+
+void core_diagnostics_set_json(bool enabled) { json_mode = enabled; }
+bool core_diagnostics_json_mode(void) { return json_mode; }
+
+void core_diagnostics_write_json(FILE *out, const char *path,
+                                 const char *message,
+                                 const core_located *at) {
+    core_json_value *doc = core_diagnostics_json(path, message, at);
+    if (doc == NULL) return;
+    char *text = core_json_render(doc);
+    if (text != NULL) {
+        fputs(text, out);
+        core_free(text);
+    }
+    core_json_free(doc);
+}
 
 #define CORE_TAB_WIDTH 4u
 #define CORE_WINDOW 100u
