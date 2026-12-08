@@ -2699,6 +2699,11 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     append_fprintf(gen, ", %s, %s)", signed_min, signed_max);
                 break;
             }
+            /* Parenthesize the whole binary expression: the AST groups by
+             * Terra precedence, which is not always C precedence once a
+             * lower-precedence child sits under a higher-precedence parent
+             * (e.g. `a / (b + c)`). */
+            append_str(gen, "(");
             c99_codegen_expr(gen, expr->as.binary.lhs);
 
             switch (expr->as.binary.op) {
@@ -2723,6 +2728,7 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             }
             
             c99_codegen_expr(gen, expr->as.binary.rhs);
+            append_str(gen, ")");
             break;
         }
         case TESS_EXPR_UNARY: {

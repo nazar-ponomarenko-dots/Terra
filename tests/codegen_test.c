@@ -479,6 +479,23 @@ static void test_safe_negation_codegen(void) {
     tess_program_free(program);
 }
 
+static void test_binary_precedence(void) {
+    const char *src = "put(1 / (2 + 3));\n";
+    tess_program *program = parse("precedence.t", src);
+    check(program != NULL, "precedence program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "precedence.t"),
+          "precedence program passes sema");
+    char *code = c99_codegen_generate(program);
+    check(code != NULL, "precedence program generates");
+    if (code != NULL) {
+        check(strstr(code, "1 / (2 + 3)") != NULL,
+              "binary operands keep their grouping");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
 int main(void) {
     test_basic_generation();
     test_put_string_variable();
@@ -488,6 +505,7 @@ int main(void) {
     test_large_generation();
     test_builtins();
     test_string_escaping();
+    test_binary_precedence();
     test_init_class_tracking();
     test_small_buffer_rejected();
     test_functions_and_c99_scopes();

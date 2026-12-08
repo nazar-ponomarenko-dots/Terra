@@ -998,6 +998,31 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
             return TYPE_NULL;
         }
         case TESS_EXPR_CALL: {
+            /* Native module calls carry the module's declared signature:
+             * math functions are all `f64 -> f64`, C header functions keep
+             * the return type parsed from the header. */
+            if (e->as.call.callee != NULL &&
+                e->as.call.callee->kind == TESS_EXPR_MEMBER &&
+                e->as.call.callee->as.member.object != NULL &&
+                e->as.call.callee->as.member.object->kind == TESS_EXPR_MODULE) {
+                const char *mod = module_table_find(
+                    &s->modules,
+                    e->as.call.callee->as.member.object->as.module);
+                if (mod != NULL && strcmp(mod, "math") == 0 &&
+                    is_math_function(e->as.call.callee->as.member.name))
+                    return TYPE_FLOAT;
+                if (mod != NULL) {
+                    tess_fn_entry *fn = fn_table_find(
+                        &s->fns, mod, e->as.call.callee->as.member.name);
+                    if (fn == NULL)
+                        fn = fn_table_find(&s->fns, NULL,
+                                           e->as.call.callee->as.member.name);
+                    if (fn != NULL)
+                        return fn->ret_type == NULL
+                                   ? TYPE_NULL
+                                   : type_from_name(s, fn->ret_type, NULL);
+                }
+            }
             /* Built-in function calls */
             if (e->as.call.callee->kind == TESS_EXPR_IDENT) {
                 tess_fn_entry *fn = fn_table_find(

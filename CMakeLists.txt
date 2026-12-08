@@ -97,7 +97,7 @@ if(BUILD_TESTING)
     foreach(example class hello_world even_odd matrix_mult linked_classes
                     math_demo test_example.tes system_features record_abi
                     multidim_array string_nul string_methods math_builtins
-                    bitops edge_regressions auto_import syntax_tour)
+                    bitops edge_regressions auto_import syntax_tour nn_xor)
         unset(example_expect_len)
         if(example STREQUAL "class")
             set(example_expect "world")
@@ -132,6 +132,8 @@ if(BUILD_TESTING)
             set(example_expect "puts imported from stdio.h")
         elseif(example STREQUAL "syntax_tour")
             set(example_expect "tour done")
+        elseif(example STREQUAL "nn_xor")
+            set(example_expect "predictions:")
         else()
             set(example_expect "Product")
         endif()
