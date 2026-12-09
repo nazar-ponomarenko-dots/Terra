@@ -44,8 +44,9 @@ Prioritize the work in this order:
    during the prototype stage and provide a formatter before considering
    removal.
 2. **Compiler correctness and memory safety.** Define evaluation order,
-   eliminate generated-C undefined behavior, then choose ownership and
-   lifetime rules before adding dynamic collections or concurrency.
+   eliminate generated-C undefined behavior, then apply the ownership and
+   lifetime model in [MEMORY_MODEL.md](MEMORY_MODEL.md) before adding dynamic
+   collections or concurrency.
 3. **Practical general-purpose development.** Add modules, a coherent standard
    library, file/process/network APIs, package management, and supported target
    toolchains based on real application examples.
@@ -302,10 +303,11 @@ planned here because it changes codegen, IR and language semantics.
 
 ### 5. Remaining blind spots
 
-- [ ] Temporal memory safety: choose and document a model (generational
-  references with `{ptr, expected_gen}`, linear/affine ownership, or ARC
-  without cycles), since bounds-checked fat pointers only provide spatial
-  safety.
+- [ ] Temporal memory safety: implement the model chosen in
+  [MEMORY_MODEL.md](MEMORY_MODEL.md) - ARC for shared heap objects with
+  deterministic destruction, `weak` references for cycles, an optional cycle
+  collector, escape/lifetime analysis, and an optional strict ownership mode -
+  since bounds-checked fat pointers only provide spatial safety.
 - [ ] Define the safe-error story: `Result<T, E>` as a tagged union for
   recoverable failures, while panics remain fatal and non-recoverable.
 - [ ] Treat FFI that can `longjmp` or throw across the C ABI as unsupported

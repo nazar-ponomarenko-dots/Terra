@@ -107,6 +107,13 @@ indices. It does not provide complete memory safety: unsafe blocks, lifetime
 errors, and all generated-code undefined behavior are not yet covered. C
 interoperation and freestanding output remain target-specific escape hatches.
 
+The chosen direction for closing the memory-safety gap is documented in
+[MEMORY_MODEL.md](MEMORY_MODEL.md): automatic reference counting for shared
+heap objects with deterministic destruction, weak references for cycles, an
+optional cycle collector, escape/lifetime analysis, and an optional strict
+ownership mode. The goal is the simplicity of a garbage-collected language
+with the guarantees that matter from Rust, without mandatory annotations.
+
 ## Current implementation shape
 
 The prototype uses a lexer and parser to build an AST, a semantic analysis

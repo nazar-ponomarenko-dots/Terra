@@ -2267,7 +2267,7 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 const char *cls = obj_expr->as.ident;
                 if (strcmp(member, "new") == 0) {
                     append_fprintf(gen, "(%s*)%s(1, sizeof(%s))", cls,
-                                   gen->safe ? "terra_safe_calloc" : "calloc", cls);
+                                   gen->safe ? "terra_safe_calloc" : "terra_calloc", cls);
                 } else {
                     append_ident(gen, cls);
                     append_str(gen, "_");
@@ -2325,7 +2325,7 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     const char *cls = obj_expr->as.ident;
                     if (strcmp(method, "new") == 0) {
                         append_fprintf(gen, "(%s*)%s(1, sizeof(%s))", cls,
-                                       gen->safe ? "terra_safe_calloc" : "calloc", cls);
+                                       gen->safe ? "terra_safe_calloc" : "terra_calloc", cls);
                         break;
                     }
                     if (strcmp(method, "init") == 0) {
@@ -3905,7 +3905,7 @@ static void c99_codegen_generate_class_init_helpers(c99_codegen *gen,
             append_fprintf(gen, "    (void)%s;\n", init->params[j].name);
         append_fprintf(gen, "    %s* instance = (%s*)%s(1, sizeof(%s));\n",
                        cls->name, cls->name,
-                       gen->safe ? "terra_safe_calloc" : "calloc", cls->name);
+                       gen->safe ? "terra_safe_calloc" : "terra_calloc", cls->name);
         append_str(gen, "    if (instance == NULL) return NULL;\n");
         append_ident(gen, cls->name);
         append_str(gen, "_init(instance");
@@ -4059,6 +4059,8 @@ static void c99_codegen_generate_main(c99_codegen *gen, tess_program *program) {
     append_str(gen, "(void)argc;\n");
     append_indent(gen);
     append_str(gen, "(void)argv;\n\n");
+    append_indent(gen);
+    append_str(gen, "atexit(terra_arena_release);\n\n");
 
     if (has_language_main(gen)) {
         tess_stmt *entry = NULL;
@@ -4251,6 +4253,53 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "#define TERRA_MAYBE_UNUSED\n"
         "#define TERRA_NORETURN\n"
         "#endif\n\n");
+    /* Terra region arena: every Terra-owned heap allocation (class instances
+     * and runtime strings) is served from here and released in one pass at
+     * program exit. Nothing is freed early, so no Terra reference can dangle.
+     * Foreign memory returned by imported C functions stays outside. */
+    append_str(gen,
+        "typedef union TerraAlign { long double ld; void *p; long long ll; } TerraAlign;\n"
+        "typedef struct TerraArenaChunk {\n"
+        "    struct TerraArenaChunk *next;\n"
+        "    size_t used;\n"
+        "    size_t cap;\n"
+        "    TerraAlign payload_align;\n"
+        "} TerraArenaChunk;\n"
+        "static TerraArenaChunk *terra_arena_head = NULL;\n"
+        "TERRA_MAYBE_UNUSED static void terra_arena_release(void){\n"
+        "    TerraArenaChunk *chunk = terra_arena_head;\n"
+        "    while(chunk != NULL){\n"
+        "        TerraArenaChunk *next = chunk->next;\n"
+        "        free(chunk);\n"
+        "        chunk = next;\n"
+        "    }\n"
+        "    terra_arena_head = NULL;\n"
+        "}\n"
+        "TERRA_MAYBE_UNUSED static void* terra_alloc(size_t bytes){\n"
+        "    const size_t alignment = sizeof(TerraAlign);\n"
+        "    if(bytes == 0) bytes = 1;\n"
+        "    if(bytes > SIZE_MAX - (alignment - 1)) return NULL;\n"
+        "    size_t need = (bytes + alignment - 1) / alignment * alignment;\n"
+        "    TerraArenaChunk *chunk = terra_arena_head;\n"
+        "    if(chunk == NULL || chunk->cap - chunk->used < need){\n"
+        "        size_t cap = 65536;\n"
+        "        if(cap < need) cap = need;\n"
+        "        chunk = (TerraArenaChunk*)malloc(sizeof(TerraArenaChunk) + cap);\n"
+        "        if(chunk == NULL) return NULL;\n"
+        "        chunk->next = terra_arena_head;\n"
+        "        chunk->used = 0;\n"
+        "        chunk->cap = cap;\n"
+        "        terra_arena_head = chunk;\n"
+        "    }\n"
+        "    void* result = (unsigned char*)(chunk + 1) + chunk->used;\n"
+        "    chunk->used += need;\n"
+        "    memset(result, 0, bytes);\n"
+        "    return result;\n"
+        "}\n"
+        "TERRA_MAYBE_UNUSED static void* terra_calloc(size_t count, size_t size){\n"
+        "    if(size != 0 && count > SIZE_MAX / size) return NULL;\n"
+        "    return terra_alloc(count * size);\n"
+        "}\n\n");
     if (gen->runtime_used & RT_PUT_INT) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void put_int(long long v){ printf(\"%lld\\n\", v); }\n");
@@ -4313,7 +4362,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void* terra_safe_calloc(size_t count, size_t size){\n"
             "    if(size != 0 && count > SIZE_MAX / size) terra_panic(\"allocation size overflow\");\n"
-            "    void* p = calloc(count, size);\n"
+            "    void* p = terra_calloc(count, size);\n"
             "    if(p == NULL) terra_panic(\"out of memory\");\n"
             "    return p;\n"
             "}\n");
@@ -4494,7 +4543,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline char* terra_str_case(const char* s, int up){\n"
             "    if(!s) s=\"\";\n"
             "    size_t n=strlen(s);\n"
-            "    char* r=(char*)malloc(n + 1);\n"
+            "    char* r=(char*)terra_alloc(n + 1);\n"
             "    if(!r) return NULL;\n"
             "    for(size_t i=0; i<n; i++){\n"
             "        unsigned char c=(unsigned char)s[i];\n"
@@ -4519,7 +4568,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    size_t n=strlen(s), b=0, e=n;\n"
             "    while(b < e && isspace((unsigned char)s[b])) b++;\n"
             "    while(e > b && isspace((unsigned char)s[e-1])) e--;\n"
-            "    char* r=(char*)malloc(e - b + 1);\n"
+            "    char* r=(char*)terra_alloc(e - b + 1);\n"
             "    if(!r) return NULL;\n"
             "    memcpy(r, s + b, e - b);\n"
             "    r[e-b]='\\0';\n"
@@ -4534,7 +4583,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    if(!to) to=\"\";\n"
             "    size_t lf=strlen(from), lt=strlen(to), n=strlen(s);\n"
             "    if(lf == 0){\n"
-            "        char* r=(char*)malloc(n + 1);\n"
+            "        char* r=(char*)terra_alloc(n + 1);\n"
             "        if(!r) return NULL;\n"
             "        memcpy(r, s, n + 1);\n"
             "        return r;\n"
@@ -4543,7 +4592,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    const char* p=s;\n"
             "    while((p=strstr(p, from)) != NULL){ cnt++; p += lf; }\n"
             "    if(cnt != 0 && lt > (SIZE_MAX - n - 1) / cnt) return NULL;\n"
-            "    char* r=(char*)malloc(n + cnt*lt + 1);\n"
+            "    char* r=(char*)terra_alloc(n + cnt*lt + 1);\n"
             "    if(!r) return NULL;\n"
             "    char* w=r;\n"
             "    p=s;\n"
@@ -4563,7 +4612,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline char* terra_str_reverse(const char* s){\n"
             "    if(!s) s=\"\";\n"
             "    size_t n=strlen(s);\n"
-            "    char* r=(char*)malloc(n + 1);\n"
+            "    char* r=(char*)terra_alloc(n + 1);\n"
             "    if(!r) return NULL;\n"
             "    for(size_t i=0; i<n; i++) r[i]=s[n-1-i];\n"
             "    r[n]='\\0';\n"
@@ -4579,7 +4628,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    size_t n=strlen(s);\n"
             "    if(times != 0 && n > (SIZE_MAX - 1) / (size_t)times) return NULL;\n"
             "    size_t total=n * (size_t)times;\n"
-            "    char* r=(char*)malloc(total + 1);\n"
+            "    char* r=(char*)terra_alloc(total + 1);\n"
             "    if(!r) return NULL;\n"
             "    for(size_t i=0; i<(size_t)times; i++) memcpy(r + i*n, s, n);\n"
             "    r[total]='\\0';\n"
@@ -4596,7 +4645,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    if(start > (long long)n) start = (long long)n;\n"
             "    if(end > (long long)n) end = (long long)n;\n"
             "    if(end < start) end = start;\n"
-            "    char* r=(char*)malloc((size_t)(end - start) + 1);\n"
+            "    char* r=(char*)terra_alloc((size_t)(end - start) + 1);\n"
             "    if(!r) return NULL;\n"
             "    memcpy(r, s + start, (size_t)(end - start));\n"
             "    r[end-start]='\\0';\n"
@@ -4615,14 +4664,14 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "        count = c + 1;\n"
             "    }\n"
             "    if(count > (SIZE_MAX / sizeof(char*))){ return (terra_slice){0}; }\n"
-            "    char** out=(char**)malloc(count * sizeof(char*));\n"
+            "    char** out=(char**)terra_alloc(count * sizeof(char*));\n"
             "    if(!out) return (terra_slice){0};\n"
             "    size_t idx=0; const char* p=s;\n"
             "    for(;;){\n"
             "        const char* hit = (lp > 0) ? strstr(p, sep) : NULL;\n"
             "        size_t n = hit ? (size_t)(hit - p) : strlen(p);\n"
-            "        out[idx]=(char*)malloc(n + 1);\n"
-            "        if(!out[idx]) { for(size_t j=0; j<idx; j++) free(out[j]); free(out); return (terra_slice){0}; }\n"
+            "        out[idx]=(char*)terra_alloc(n + 1);\n"
+            "        if(!out[idx]) return (terra_slice){0};\n"
             "        memcpy(out[idx], p, n); out[idx][n]='\\0';\n"
             "        idx++;\n"
             "        if(!hit) break;\n"
@@ -4648,7 +4697,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "            total += ls;\n"
             "        }\n"
             "    }\n"
-            "    char* r=(char*)malloc(total);\n"
+            "    char* r=(char*)terra_alloc(total);\n"
             "    if(!r) return NULL;\n"
             "    char* w=r;\n"
             "    for(size_t i=0; i<n; i++){\n"
@@ -4672,7 +4721,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    if(!b) b=\"\";\n"
             "    size_t la=strlen(a), lb=strlen(b);\n"
             "    if(la == SIZE_MAX || lb > SIZE_MAX - la - 1) return NULL;\n"
-            "    char* r=(char*)malloc(la+lb+1);\n"
+            "    char* r=(char*)terra_alloc(la+lb+1);\n"
             "    if(!r) return NULL;\n"
             "    memcpy(r,a,la); memcpy(r+la,b,lb); r[la+lb]=0;\n"
             "    return r;\n"
@@ -4685,13 +4734,13 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
     if (gen->runtime_used & RT_STR_INT) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline char* terra_str_int(long long v){\n"
-            "    char* r=(char*)malloc(32); if(!r) return NULL; snprintf(r,32,\"%lld\",v); return r;\n"
+            "    char* r=(char*)terra_alloc(32); if(!r) return NULL; snprintf(r,32,\"%lld\",v); return r;\n"
             "}\n");
     }
     if (gen->runtime_used & RT_STR_FLOAT) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline char* terra_str_float(double v){\n"
-            "    char* r=(char*)malloc(32); if(!r) return NULL; snprintf(r,32,\"%g\",v); return r;\n"
+            "    char* r=(char*)terra_alloc(32); if(!r) return NULL; snprintf(r,32,\"%g\",v); return r;\n"
             "}\n");
     }
     if (gen->runtime_used & RT_INT_FLOAT) {
@@ -4740,15 +4789,15 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline char* terra_input(void){\n"
             "    const size_t max_input = (size_t)1 << 24;\n"
-            "    size_t cap=256, len=0; char* buf=(char*)malloc(cap); if(!buf) return NULL;\n"
+            "    size_t cap=256, len=0; char* buf=(char*)terra_alloc(cap); if(!buf) return NULL;\n"
             "    int c;\n"
             "    while((c=fgetc(stdin))!=EOF && c!='\\n'){\n"
             "        if(len >= max_input) break;\n"
             "        if(len+1>=cap){\n"
-            "            if(cap>SIZE_MAX/2 || cap >= max_input){ free(buf); return NULL; }\n"
+            "            if(cap>SIZE_MAX/2 || cap >= max_input) return NULL;\n"
             "            size_t next=cap*2; if(next > max_input) next = max_input + 1;\n"
-            "            char* nb=(char*)realloc(buf,next); if(!nb){ free(buf); return NULL; }\n"
-            "            buf=nb; cap=next;\n"
+            "            char* nb=(char*)terra_alloc(next); if(!nb) return NULL;\n"
+            "            memcpy(nb,buf,len); buf=nb; cap=next;\n"
             "        }\n"
             "        buf[len++]=(char)c;\n"
             "    }\n"

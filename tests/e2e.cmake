@@ -23,6 +23,13 @@ file(MAKE_DIRECTORY "${WORK}")
 set(generated "${WORK}/program.c")
 set(binary "${WORK}/program")
 
+# Optional extra flags for the C compiler, e.g. sanitizers.
+if(DEFINED CFLAGS)
+    separate_arguments(extra_cflags UNIX_COMMAND "${CFLAGS}")
+else()
+    set(extra_cflags)
+endif()
+
 set(terra_args "${SOURCE}" -o "${generated}")
 if(SAFE_MODE)
     list(APPEND terra_args --safe)
@@ -49,7 +56,7 @@ endif()
 # sloppy output (unused helpers, implicit conversions, ...) fails the suite.
 execute_process(
     COMMAND "${COMPILER}" -std=c99 -Wall -Wextra -Werror
-            "${generated}" -o "${binary}" -lm
+            ${extra_cflags} "${generated}" -o "${binary}" -lm
     RESULT_VARIABLE cc_result
     OUTPUT_VARIABLE cc_stdout
     ERROR_VARIABLE cc_stderr

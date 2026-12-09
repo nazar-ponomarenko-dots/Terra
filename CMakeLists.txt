@@ -179,6 +179,22 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_verify
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
         )
+        # A couple of allocation-heavy examples also run under ASan/LSan, so a
+        # leak in the generated runtime fails the suite instead of hiding.
+        if(NOT MSVC AND NOT APPLE AND
+           (example STREQUAL "class" OR example STREQUAL "string_methods"))
+            add_test(
+                NAME e2e_${test_name}_leakcheck
+                COMMAND ${CMAKE_COMMAND}
+                    -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                    -DCOMPILER=${CMAKE_C_COMPILER}
+                    -DSOURCE=${example_source}
+                    -DEXPECT=${example_expect}
+                    "-DCFLAGS=-fsanitize=address,leak -g"
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_leakcheck
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+            )
+        endif()
     endforeach()
 
     # Tutorial lessons: numbered programs under examples/tutorial. Each one

@@ -1,0 +1,167 @@
+# Terra Memory Model
+
+Status: **direction chosen; first stage implemented.** The process-lifetime
+region arena (M1) is implemented in the generated runtime. Reference counting,
+weak references, cycle collection and strict ownership (M2-M5) are still
+proposed design, not implemented. Today Terra has no ownership model and no
+garbage collector, so this document is the single place to check later work
+against.
+
+## Goal
+
+Give programmers the simplicity of a garbage-collected language while keeping
+the guarantees that matter from Rust:
+
+- no use-after-free and no double free;
+- no leaks of unreachable memory;
+- deterministic destruction (resources are released at a known point);
+- no mandatory ownership annotations or lifetime syntax.
+
+The working title for the direction is **"GC simplicity, Rust guarantees"**.
+
+## What "no leaks" can honestly mean
+
+A tracing GC already guarantees that *unreachable* memory is reclaimed. What it
+does not prevent is *logical* leaks: objects that are still reachable through a
+cache, a global, a subscription or a cycle, but are no longer needed. No memory
+model can prove that an object is "no longer needed" in general; it can only
+prove reachability.
+
+So the guarantee Terra aims for is:
+
+> Every heap object that becomes unreachable is eventually freed, and in the
+> default mode it is freed **deterministically** at its last release.
+
+Logical retention remains a program-design issue, as it does in every language.
+This limitation is stated on purpose instead of being hidden behind the word
+"safe".
+
+## Decision summary
+
+| # | Decision |
+|---|----------|
+| D1 | **Values first.** `record` stays a value type with no hidden allocation. |
+| D2 | **ARC for shared heap objects.** Reference counting is inserted by the compiler for `class` instances and other heap values; no annotations are required from the user. |
+| D3 | **Deterministic destruction.** The generated `deinit` runs exactly once, when the last owning reference is released. |
+| D4 | **`weak` for cycles.** A weak reference does not keep an object alive; using it requires an explicit upgrade that may fail. The documented rule is one owning reference per cyclic graph, all back-edges weak. |
+| D5 | **Optional cycle collection.** For programs that create cycles without `weak`, an opt-in trial-deletion collector (Bacon–Rajan / ORCA style) may be enabled at build time. Default builds stay pause-free. |
+| D6 | **Escape and lifetime analysis.** Objects that do not escape their function live on the stack; retain/release pairs that analysis proves unnecessary are elided. |
+| D7 | **Optional strict mode.** A `--strict-ownership` (name provisional) mode enforces affine/borrow rules for users who want Rust-grade static proofs. It is never required for ordinary programs. |
+| D8 | **Errors vs panics.** Recoverable failures use `Result<T, E>`; panics stay fatal and non-recoverable. Out-of-memory in `--safe` stays a panic. |
+
+The direction deliberately reuses the three candidates already listed in
+[ROADMAP.md](ROADMAP.md): generational references, linear/affine ownership and
+ARC. ARC becomes the default runtime model, while affine ownership survives as
+the optional strict mode.
+
+## Guarantees
+
+| Property | Default mode | With cycle collector | Strict mode |
+|---|---|---|---|
+| Use-after-free | prevented | prevented | prevented statically |
+| Double free | prevented | prevented | prevented statically |
+| Unreachable acyclic memory | freed deterministically | freed deterministically | freed deterministically |
+| Unreachable cycles | **leak unless `weak` is used** | collected | rejected statically |
+| Logical leaks (still reachable) | possible | possible | possible |
+| FFI-allocated memory | caller's responsibility | caller's responsibility | caller's responsibility |
+| Destruction point | last release | last release, or collector pass | last use |
+| Runtime pauses | none | short, periodic collector passes | none |
+| User annotations | none | none | ownership/borrow annotations |
+
+`unsafe` blocks remain the escape hatch that can invalidate these guarantees;
+the same is true of everything reachable through C FFI.
+
+## Language mapping
+
+- **`record`** is copied by value. No reference count is involved. Records may
+  contain owning references; copying a record retains each field, dropping it
+  releases each field.
+- **`class` instances** are heap objects with a header: strong count, weak
+  count and (in the collector build) color/scratch fields. `ClassName.new`
+  allocates; the result is an owning reference.
+- **`let b = a`** keeps its current meaning of a reference copy, now with a
+  retain. A move is inferred when `a` is not used afterwards (D6), or written
+  explicitly once move syntax exists.
+- **`self`** inside a method is a borrow of the object, not an owning
+  reference; it never changes the count except through field assignments.
+- **Slices** are non-owning views. A slice must not outlive its owner; the
+  escape/lifetime analysis is what enforces that (ROADMAP, "Escape/lifetime
+  analysis").
+- **Strings and containers** follow the same header, so a string is either an
+  inline slice or a refcounted buffer with a `deinit` that frees it.
+
+## Runtime sketch
+
+The generated runtime grows a small reference-counting layer:
+
+```c
+typedef struct TerraHeader {
+    size_t strong;
+    size_t weak;
+    /* collector build only: */
+    /* uint8_t color; uint32_t scratch; */
+} TerraHeader;
+
+void* terra_rc_alloc(size_t bytes);     /* zeroed, header initialized */
+void  terra_rc_retain(void* obj);       /* strong + 1 */
+void  terra_rc_release(void* obj);      /* strong - 1; deinit + free at 0 */
+void* terra_weak_upgrade(void* weak);   /* NULL if already deinitialized */
+void  terra_weak_assign(void* weak, void* obj);
+```
+
+`terra_safe_calloc` keeps its size-overflow and OOM checks and becomes the
+checked path to `terra_rc_alloc` under `--safe`.
+
+Thread-safety is an open question below: a single-threaded build can use plain
+counters, while a concurrent build needs atomics or actor-confined objects.
+
+## Implementation stages
+
+- **M0.** Heap objects are allocated and never freed. No guarantees.
+- **M1: region baseline (implemented).** Every Terra-owned heap allocation
+  (class instances and runtime strings) is served by a process-lifetime arena
+  in the generated runtime (`terra_alloc` / `terra_calloc`) and released in one
+  pass at program exit, registered with `atexit`. There are no annotations, no
+  early free and therefore no dangling Terra reference. Foreign memory from C
+  interop stays outside the arena. Trade-off: a long-running program retains
+  memory until exit. Acceptance: LSan clean on every example (checked by the
+  `e2e_*_leakcheck` tests on Linux).
+- **M2: ARC and `weak`.** Header, retain/release at every copy/scope exit,
+  `deinit` per class, weak upgrade/downgrade. The arena remains for string data
+  that has no owner. Acceptance: LSan/Valgrind clean on every example, acyclic
+  graphs reclaimed before exit. Cycles leak by construction.
+- **M3: escape analysis.** Non-escaping class objects on the stack,
+  retain/release elision, slices checked against owner lifetimes. Acceptance:
+  counters show zero retain/release for non-escaping cases; same e2e output.
+- **M4: optional cycle collector.** Trial deletion over the heap when enabled.
+  Acceptance: cyclic examples reclaimed; default mode unchanged and pause-free.
+- **M5: strict mode.** Optional affine/borrow checking on top of the same
+  program semantics. Acceptance: cyclic examples rejected at compile time.
+
+Each stage must keep every existing e2e example byte-for-byte identical in
+output, in both normal and `--safe` modes, and add the corresponding sanitizer
+job to CI (ASan, UBSan, LSan).
+
+## Open questions
+
+- Atomic or non-atomic counters, and the concurrency story (actor-confined
+  objects would keep counters plain).
+- Whether `weak` is a type modifier, a builtin wrapper or both.
+- How containers store owning elements and when their `deinit` runs.
+- Finalization order for objects whose `deinit` touches other objects.
+- Ownership annotations for C FFI: who frees a pointer returned by an
+  imported function.
+- Whether the cycle collector is a build flag, a runtime option, or both.
+
+## Alternatives considered
+
+- **Full tracing GC.** Simplest to specify, but it gives up deterministic
+  destruction and adds pauses and a runtime the project does not want by
+  default. It solves cycles for free, which is why it stays as the fallback
+  for the optional collector stage.
+- **Generational references (Vale).** Simple ownership with runtime generation
+  checks, but it pays a check on every access instead of only on copies.
+- **Linear types (Austral).** Strongest static guarantees, but the annotation
+  burden is exactly what this direction is trying to avoid as the default.
+- **Mutable value semantics (Hylo).** Attractive long-term target, but the
+  model is still young; ARC plus value types reaches most of the benefit now.
