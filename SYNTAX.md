@@ -391,6 +391,36 @@ if (counter.compare_exchange(expected, 10)) {
 - Combined with `parallel for`, this is the supported way to share a counter
   between threads (see [CONCURRENCY.md](CONCURRENCY.md)).
 
+Channels move values between threads:
+
+```t
+fn producer(ch: channel[int]) {
+    for i in 0..100 {
+        ch.send(i);
+    }
+}
+
+fn main() {
+    let ch: channel[int];   // creates the channel
+    let t = spawn(producer, ch);
+    let sum = 0;
+    for i in 0..100 {
+        sum += ch.recv();   // blocks until a value arrives
+    }
+    wait(t);
+    put(sum);
+}
+```
+
+- `channel[T]` is a synchronized FIFO; `send(v)` enqueues and `recv()`
+  dequeues, blocking while empty.
+- `let ch: channel[T];` creates a ready channel (there is no separate
+  constructor yet).
+- The queue is unbounded and lives until program exit.
+- Class references cannot be sent through a channel yet (the runtime cannot
+  transfer their ownership); plain values, strings and records without class
+  fields are fine.
+
 Threads are started from a named top-level function:
 
 ```t

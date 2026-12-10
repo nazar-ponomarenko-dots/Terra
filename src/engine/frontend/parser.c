@@ -389,7 +389,8 @@ static char *parse_type_name(tess_parser *p, const char *message) {
     bool slice_parameter = false;
     while (p->cur.kind == TESS_TOK_LBRACKET) {
         advance(p);
-        if ((strcmp(base, "slice") == 0 || strcmp(base, "atomic") == 0) &&
+        if ((strcmp(base, "slice") == 0 || strcmp(base, "atomic") == 0 ||
+             strcmp(base, "channel") == 0) &&
             !slice_parameter && p->cur.kind == TESS_TOK_IDENT) {
             slice_parameter = true;
             char *element = copy_ident(p, p->cur);

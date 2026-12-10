@@ -36,6 +36,7 @@ typedef struct {
     const char *record_name;
     const char *array_type;
     const char *atomic_type; /* declared atomic[T] type, if any */
+    const char *channel_type; /* declared channel[T] type, if any */
     bool is_parameter;
     bool is_const;
     bool used;           /* read at least once, for the unused-variable lint */
@@ -1048,6 +1049,7 @@ static const char *array_type_of_expr(tess_sema *s, tess_expr *e) {
 }
 
 static tess_type infer_expr_type(tess_sema *s, tess_expr *e);
+static const char *channel_type_of_expr(tess_sema *s, tess_expr *e);
 
 /* True when a slice expression points into storage whose lifetime ends with
  * the current function. Safe mode must not let that descriptor escape. */
@@ -1230,6 +1232,20 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                 tess_class *cls = receiver_class(
                     s, e->as.call.callee->as.member.object);
                 const char *mname = e->as.call.callee->as.member.name;
+                const char *chan = channel_type_of_expr(
+                    s, e->as.call.callee->as.member.object);
+                if (chan != NULL && mname != NULL) {
+                    if (strcmp(mname, "recv") == 0) {
+                        char element[128];
+                        const char *begin = chan + 8;
+                        size_t n = strcspn(begin, "]");
+                        if (n >= sizeof element) n = sizeof element - 1;
+                        memcpy(element, begin, n);
+                        element[n] = '\0';
+                        return type_from_name(s, element, NULL);
+                    }
+                    return TYPE_NULL; /* send */
+                }
                 if (cls != NULL && mname != NULL) {
                     tess_method *m = class_find_method(cls, mname);
                     if (m != NULL && m->ret_type != NULL) {
@@ -1416,6 +1432,7 @@ static tess_type type_from_name(tess_sema *s, const char *name,
     if (name == NULL) return TYPE_INT; /* legacy default for untyped params */
     if (strncmp(name, "volatile ", 9) == 0) name += 9;
     if (strncmp(name, "atomic[", 7) == 0) return TYPE_INT;
+    if (strncmp(name, "channel[", 8) == 0) return TYPE_POINTER;
     if (strchr(name, '*') != NULL) return TYPE_POINTER;
     if (strchr(name, '[') != NULL) return TYPE_SLICE;
     char base_name[128];
@@ -1467,7 +1484,7 @@ static bool type_name_known(tess_sema *s, const char *name) {
         strcmp(name, "c_float") == 0 || strcmp(name, "c_double") == 0 ||
         strcmp(name, "str") == 0 || strcmp(name, "string") == 0 ||
         strcmp(name, "slice") == 0 || strcmp(name, "terra_slice") == 0 ||
-        strcmp(name, "atomic") == 0 ||
+        strcmp(name, "atomic") == 0 || strcmp(name, "channel") == 0 ||
         strcmp(name, "bool") == 0 || strcmp(name, "boolean") == 0 ||
         strcmp(name, "null") == 0 || strcmp(name, "None") == 0 ||
         strcmp(name, "ptr") == 0 || strcmp(name, "c_void") == 0 ||
@@ -1841,6 +1858,24 @@ static const char *atomic_type_of_expr(tess_sema *s, tess_expr *e) {
             ? class_find_field(cls, e->as.member.name) : NULL;
         if (field != NULL && field->type != NULL &&
             strncmp(field->type, "atomic[", 7) == 0)
+            return field->type;
+    }
+    return NULL;
+}
+
+/* Declared channel[T] type of an expression, if it is a channel. */
+static const char *channel_type_of_expr(tess_sema *s, tess_expr *e) {
+    if (s == NULL || e == NULL) return NULL;
+    if (e->kind == TESS_EXPR_IDENT) {
+        sym_entry *sym = scope_lookup(s->scope, e->as.ident);
+        return sym != NULL ? sym->channel_type : NULL;
+    }
+    if (e->kind == TESS_EXPR_MEMBER) {
+        tess_class *cls = receiver_class(s, e->as.member.object);
+        tess_field *field = cls != NULL
+            ? class_find_field(cls, e->as.member.name) : NULL;
+        if (field != NULL && field->type != NULL &&
+            strncmp(field->type, "channel[", 8) == 0)
             return field->type;
     }
     return NULL;
@@ -2387,6 +2422,42 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                         report_with_hint(s, e->start, e->end, true, fix_start,
                                          fix_end, "E1003", msg,
                                          suggest_member(cls, mname));
+                        return false;
+                    }
+                } else if (mname != NULL &&
+                           channel_type_of_expr(s, callee->as.member.object) != NULL) {
+                    const char *ctype = channel_type_of_expr(
+                        s, callee->as.member.object);
+                    char element[128];
+                    const char *begin = ctype + 8;
+                    size_t n = strcspn(begin, "]");
+                    if (n >= sizeof element) n = sizeof element - 1;
+                    memcpy(element, begin, n);
+                    element[n] = '\0';
+                    tess_class *element_cls = NULL;
+                    (void)type_from_name(s, element, &element_cls);
+                    if (element_cls != NULL) {
+                        report(s, callee->start, callee->end,
+                               "channel elements cannot be class references yet");
+                        return false;
+                    }
+                    size_t arity = strcmp(mname, "send") == 0 ? 1
+                        : strcmp(mname, "recv") == 0 ? 0 : SIZE_MAX;
+                    if (arity == SIZE_MAX) {
+                        char msg[256];
+                        snprintf(msg, sizeof msg,
+                                 "channel has no method `%s` (use send or recv)",
+                                 mname);
+                        report(s, callee->start, callee->end, msg);
+                        return false;
+                    }
+                    if (e->as.call.arg_count != arity) {
+                        char msg[256];
+                        snprintf(msg, sizeof msg,
+                                 "`channel.%s` expects %zu argument%s, got %zu",
+                                 mname, arity, arity == 1 ? "" : "s",
+                                 e->as.call.arg_count);
+                        report(s, e->start, e->end, msg);
                         return false;
                     }
                 } else if (mname != NULL &&
@@ -2957,6 +3028,8 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                 declared->end = target->end;
                 if (strncmp(st->as.assign.declared_type, "atomic[", 7) == 0)
                     declared->atomic_type = st->as.assign.declared_type;
+                else if (strncmp(st->as.assign.declared_type, "channel[", 8) == 0)
+                    declared->channel_type = st->as.assign.declared_type;
                 else if (strchr(st->as.assign.declared_type, '[') != NULL)
                     declared->array_type = st->as.assign.declared_type;
                 const char *record_name =
@@ -3150,6 +3223,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     if (st->as.assign.declared_type != NULL &&
                         strncmp(st->as.assign.declared_type, "atomic[", 7) == 0)
                         scope_lookup_own(s->scope, target->as.ident)->atomic_type =
+                            st->as.assign.declared_type;
+                    else if (st->as.assign.declared_type != NULL &&
+                        strncmp(st->as.assign.declared_type, "channel[", 8) == 0)
+                        scope_lookup_own(s->scope, target->as.ident)->channel_type =
                             st->as.assign.declared_type;
                     else if (st->as.assign.declared_type != NULL &&
                         strncmp(st->as.assign.declared_type, "slice[", 6) == 0)

@@ -631,6 +631,8 @@ static void append_safe_index_bound(c99_codegen *gen, tess_expr *object,
 static const char *construction_class(c99_codegen *gen, tess_expr *value);
 static const char *atomic_c_type(c99_codegen *gen, const char *type);
 static const char *atomic_receiver_type(c99_codegen *gen, tess_expr *e);
+static const char *channel_element_type(const char *type);
+static const char *channel_receiver_type(c99_codegen *gen, tess_expr *e);
 
 static void append_class_receiver(c99_codegen *gen, const char *cls,
                                   tess_expr *object) {
@@ -1029,6 +1031,7 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             if (cls && is_record_name(gen, cls)) return cls;
             if (cls && strncmp(cls, "atomic[", 7) == 0)
                 return atomic_c_type(gen, cls);
+            if (cls && strncmp(cls, "channel[", 8) == 0) return "void*";
             if (cls && strcmp(cls, "ptr") == 0) {
                 static char pointer_type[160];
                 snprintf(pointer_type, sizeof pointer_type, "%s*",
@@ -1114,6 +1117,16 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                         if (is_class_name(gen, ret)) return ret;
                         if (is_record_name(gen, ret)) return ret;
                     }
+                }
+                /* Channel methods: void for send, the element for recv. */
+                const char *recv_channel = channel_receiver_type(
+                    gen, expr->as.call.callee->as.member.object);
+                if (recv_channel != NULL) {
+                    const char *mname = expr->as.call.callee->as.member.name;
+                    if (mname != NULL && strcmp(mname, "send") == 0)
+                        return "void";
+                    const char *elem = channel_element_type(recv_channel);
+                    return elem != NULL ? tess_type_to_c(elem) : "int64_t";
                 }
                 /* Atomic methods: the element type, or void for store. */
                 const char *recv_atomic = atomic_receiver_type(
@@ -1706,6 +1719,28 @@ static const char *atomic_c_type(c99_codegen *gen, const char *type) {
     return c_type;
 }
 
+/* Element type of a `channel[T]` type string, or NULL. The buffer is reused,
+ * so consume it immediately. */
+static const char *channel_element_type(const char *type) {
+    static char element[128];
+    if (type == NULL || strncmp(type, "channel[", 8) != 0) return NULL;
+    const char *begin = type + 8;
+    size_t n = strcspn(begin, "]");
+    if (n == 0 || n >= sizeof element) return NULL;
+    memcpy(element, begin, n);
+    element[n] = '\0';
+    return element;
+}
+
+/* Declared channel[T] type of a receiver expression, or NULL. */
+static const char *channel_receiver_type(c99_codegen *gen, tess_expr *e) {
+    if (gen == NULL || e == NULL) return NULL;
+    const char *type = NULL;
+    if (e->kind == TESS_EXPR_IDENT) type = get_var_class(gen, e->as.ident);
+    else if (e->kind == TESS_EXPR_MEMBER) type = member_field_type(gen, e);
+    return type != NULL && strncmp(type, "channel[", 8) == 0 ? type : NULL;
+}
+
 /* Declared atomic[T] type of a receiver expression, or NULL. */
 static const char *atomic_receiver_type(c99_codegen *gen, tess_expr *e) {
     if (gen == NULL || e == NULL) return NULL;
@@ -1719,6 +1754,11 @@ static void append_declarator(c99_codegen *gen, const char *tess_type,
                               const char *name) {
     bool is_volatile = tess_type != NULL && strncmp(tess_type, "volatile ", 9) == 0;
     if (is_volatile) tess_type += 9;
+    if (tess_type != NULL && strncmp(tess_type, "channel[", 8) == 0) {
+        append_fprintf(gen, "%svoid* ", is_volatile ? "volatile " : "");
+        append_ident(gen, name);
+        return;
+    }
     const char *atomic_type = atomic_c_type(gen, tess_type);
     if (atomic_type != NULL) {
         append_fprintf(gen, "%s%s ", is_volatile ? "volatile " : "",
@@ -2807,6 +2847,28 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             if (expr->as.call.callee && expr->as.call.callee->kind == TESS_EXPR_MEMBER) {
                 tess_expr *obj_expr = expr->as.call.callee->as.member.object;
                 const char *method = expr->as.call.callee->as.member.name ? expr->as.call.callee->as.member.name : "INVALID";
+                const char *chan_type = channel_receiver_type(gen, obj_expr);
+                if (chan_type != NULL) {
+                    const char *elem = channel_element_type(chan_type);
+                    const char *elem_c = elem != NULL ? tess_type_to_c(elem)
+                                                      : "int64_t";
+                    if (strcmp(method, "send") == 0 &&
+                        expr->as.call.arg_count == 1) {
+                        append_str(gen, "terra_channel_send(");
+                        c99_codegen_expr(gen, obj_expr);
+                        append_fprintf(gen, ", &(%s){ ", elem_c);
+                        c99_codegen_expr(gen, expr->as.call.args[0]);
+                        append_fprintf(gen, " }, sizeof(%s))", elem_c);
+                    } else if (strcmp(method, "recv") == 0 &&
+                               expr->as.call.arg_count == 0) {
+                        append_str(gen, "TERRA_CHANNEL_RECV(");
+                        c99_codegen_expr(gen, obj_expr);
+                        append_fprintf(gen, ", %s)", elem_c);
+                    } else {
+                        gen->failed = true;
+                    }
+                    break;
+                }
                 const char *recv_type = atomic_receiver_type(gen, obj_expr);
                 if (recv_type != NULL) {
                     /* Atomic operations lower to GCC/Clang __atomic builtins
@@ -3569,6 +3631,17 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 stmt->as.assign.declared_type != NULL) {
                 const char *name = stmt->as.assign.target->as.ident;
                 const char *dtype = stmt->as.assign.declared_type;
+                if (strncmp(dtype, "channel[", 8) == 0) {
+                    /* A channel is a runtime object, not a zeroed scalar. */
+                    gen->uses_spawn = true; /* pthread runtime */
+                    gen->threaded = true;
+                    append_str(gen, "void* ");
+                    append_ident(gen, name);
+                    append_str(gen, " = terra_channel_new();\n");
+                    mark_declared_var(gen, name);
+                    record_var_class(gen, name, dtype);
+                    break;
+                }
                 append_declarator(gen, dtype, name);
                 append_str(gen, " = {0};\n");
                 mark_declared_var(gen, name);
@@ -4837,7 +4910,9 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
                 record_var_class(gen, param->name, param->type);
         }
         if (is_record_name(gen, param->type) ||
-            is_class_name(gen, param->type))
+            is_class_name(gen, param->type) ||
+            strncmp(param->type, "atomic[", 7) == 0 ||
+            strncmp(param->type, "channel[", 8) == 0)
             record_var_class(gen, param->name, param->type);
         if (strcmp(param->type, "slice") == 0 ||
             strcmp(param->type, "terra_slice") == 0 ||
@@ -4846,7 +4921,9 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
                                slice_element_decl_type(param->type));
         else if (strchr(param->type, '*') != NULL)
             record_var_element(gen, param->name, "ptr", param->type);
-        else if (strchr(param->type, '[') != NULL)
+        else if (strchr(param->type, '[') != NULL &&
+                 strncmp(param->type, "atomic[", 7) != 0 &&
+                 strncmp(param->type, "channel[", 8) != 0)
             record_var_element(gen, param->name, "ptr", param->type);
     }
     
@@ -4933,7 +5010,10 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
                                  fn->as.fn.params[i].type);
         }
         if (is_record_name(gen, fn->as.fn.params[i].type) ||
-            is_class_name(gen, fn->as.fn.params[i].type))
+            is_class_name(gen, fn->as.fn.params[i].type) ||
+            (fn->as.fn.params[i].type != NULL &&
+             (strncmp(fn->as.fn.params[i].type, "atomic[", 7) == 0 ||
+              strncmp(fn->as.fn.params[i].type, "channel[", 8) == 0)))
             record_var_class(gen, fn->as.fn.params[i].name,
                              fn->as.fn.params[i].type);
         if (fn->as.fn.params[i].type &&
@@ -4945,7 +5025,10 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
         else if (fn->as.fn.params[i].type && strchr(fn->as.fn.params[i].type, '*'))
             record_var_element(gen, fn->as.fn.params[i].name, "ptr",
                                fn->as.fn.params[i].type);
-        else if (fn->as.fn.params[i].type && strchr(fn->as.fn.params[i].type, '['))
+        else if (fn->as.fn.params[i].type &&
+                 strchr(fn->as.fn.params[i].type, '[') &&
+                 strncmp(fn->as.fn.params[i].type, "atomic[", 7) != 0 &&
+                 strncmp(fn->as.fn.params[i].type, "channel[", 8) != 0)
             record_var_element(gen, fn->as.fn.params[i].name, "ptr",
                                fn->as.fn.params[i].type);
     }
@@ -5924,6 +6007,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
     if (gen->uses_spawn) {
         append_str(gen,
             "#include <pthread.h>\n"
+            "TERRA_NORETURN static void terra_panic(const char* msg);\n"
             "typedef struct TerraThread {\n"
             "    pthread_t id;\n"
             "    void* args;\n"
@@ -5950,7 +6034,45 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static void terra_join(void* handle){\n"
             "    if(handle == NULL) return;\n"
             "    pthread_join(((TerraThread*)handle)->id, NULL);\n"
-            "}\n");
+            "}\n"
+            "typedef struct TerraChannelNode { struct TerraChannelNode* next; size_t size; unsigned char data[]; } TerraChannelNode;\n"
+            "typedef struct TerraChannel { pthread_mutex_t lock; pthread_cond_t cond; TerraChannelNode* head; TerraChannelNode* tail; } TerraChannel;\n"
+            "TERRA_MAYBE_UNUSED static void* terra_channel_new(void){\n"
+            "    TerraChannel* ch = (TerraChannel*)terra_alloc(sizeof *ch);\n"
+            "    if(ch == NULL) return NULL;\n"
+            "    pthread_mutex_init(&ch->lock, NULL);\n"
+            "    pthread_cond_init(&ch->cond, NULL);\n"
+            "    ch->head = NULL;\n"
+            "    ch->tail = NULL;\n"
+            "    return ch;\n"
+            "}\n"
+            "TERRA_MAYBE_UNUSED static void terra_channel_send(void* raw, void* value, size_t size){\n"
+            "    TerraChannel* ch = (TerraChannel*)raw;\n"
+            "    TerraChannelNode* node = (TerraChannelNode*)terra_alloc(sizeof *node + size);\n"
+            "    if(node == NULL) terra_panic(\"out of memory\");\n"
+            "    node->next = NULL;\n"
+            "    node->size = size;\n"
+            "    memcpy(node->data, value, size);\n"
+            "    pthread_mutex_lock(&ch->lock);\n"
+            "    if(ch->tail != NULL) ch->tail->next = node; else ch->head = node;\n"
+            "    ch->tail = node;\n"
+            "    pthread_cond_signal(&ch->cond);\n"
+            "    pthread_mutex_unlock(&ch->lock);\n"
+            "}\n"
+            "TERRA_MAYBE_UNUSED static void* terra_channel_recv(void* raw, size_t size){\n"
+            "    TerraChannel* ch = (TerraChannel*)raw;\n"
+            "    pthread_mutex_lock(&ch->lock);\n"
+            "    while(ch->head == NULL) pthread_cond_wait(&ch->cond, &ch->lock);\n"
+            "    TerraChannelNode* node = ch->head;\n"
+            "    ch->head = node->next;\n"
+            "    if(ch->head == NULL) ch->tail = NULL;\n"
+            "    pthread_mutex_unlock(&ch->lock);\n"
+            "    void* out = terra_alloc(size == 0 ? 1 : size);\n"
+            "    if(out == NULL) return NULL;\n"
+            "    memcpy(out, node->data, size < node->size ? size : node->size);\n"
+            "    return out;\n"
+            "}\n"
+            "#define TERRA_CHANNEL_RECV(ch, type) (*(type*)terra_channel_recv((ch), sizeof(type)))\n");
     }
     append_str(gen, "\n");
     append_str(gen,
