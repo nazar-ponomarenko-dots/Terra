@@ -3271,6 +3271,17 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
 
 static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt);
 
+/* Condition of `if`/`while`: binary and ternary expressions already carry
+ * their own parentheses, so wrapping them again would produce `if ((a == b))`
+ * and trip -Wparentheses-equality. */
+static void append_condition(c99_codegen *gen, tess_expr *cond) {
+    bool wrapped = cond != NULL &&
+        (cond->kind == TESS_EXPR_BINARY || cond->kind == TESS_EXPR_TERNARY);
+    if (!wrapped) append_str(gen, "(");
+    c99_codegen_expr(gen, cond);
+    if (!wrapped) append_str(gen, ")");
+}
+
 /* Emit a statement used as a loop/branch body. A block body is emitted inline
  * because the surrounding `if`/`while` already printed the braces. */
 static void c99_codegen_body(c99_codegen *gen, tess_stmt *body) {
@@ -4105,9 +4116,9 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             size_t saved_vars = gen->var_count;
             size_t saved_owned = gen->owned_count;
             append_indent(gen);
-            append_str(gen, "if (");
-            c99_codegen_expr(gen, stmt->as.if_stmt.cond);
-            append_str(gen, ") {\n");
+            append_str(gen, "if ");
+            append_condition(gen, stmt->as.if_stmt.cond);
+            append_str(gen, " {\n");
             gen->indent_level++;
             c99_codegen_body(gen, stmt->as.if_stmt.then_branch);
             release_owned_since(gen, saved_owned);
@@ -4139,9 +4150,9 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             size_t saved_owned = gen->owned_count;
             var_snapshot saved = snapshot_vars(gen);
             append_indent(gen);
-            append_str(gen, "while (");
-            c99_codegen_expr(gen, stmt->as.while_stmt.cond);
-            append_str(gen, ") {\n");
+            append_str(gen, "while ");
+            append_condition(gen, stmt->as.while_stmt.cond);
+            append_str(gen, " {\n");
             gen->indent_level++;
             c99_codegen_body(gen, stmt->as.while_stmt.body);
             release_owned_since(gen, saved_owned);

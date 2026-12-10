@@ -307,6 +307,41 @@ static void test_errors(void) {
           "unexpected character is rejected");
 }
 
+static void test_future_semicolon_insertion(void) {
+    /* The future dialect (.tf) terminates statements at newlines. */
+    const char *src =
+        "Point {\n"
+        "    x: int\n"
+        "    y: int\n"
+        "}\n"
+        "add(a: int,\n"
+        "    b: int) -> int {\n"
+        "    return a + b\n"
+        "}\n"
+        "main() {\n"
+        "    p: Point = Point.new\n"
+        "    p.x = 1\n"
+        "    put(add(p.x, p.y))\n"
+        "}\n";
+    tess_program *program = parse_ok("future.tf", src);
+    check(program != NULL && program->future_dialect,
+          ".tf selects the future dialect");
+    if (program != NULL) {
+        check(program->count == 3, ".tf parses three top-level statements");
+        tess_program_free(program);
+    }
+
+    /* Semicolons remain optional but valid. */
+    const char *mixed = "main() {\n    x = 1;\n    put(x)\n}\n";
+    program = parse_ok("mixed.tf", mixed);
+    if (program != NULL) tess_program_free(program);
+
+    /* The same source is still an error in the full dialect. */
+    tess_program *full = tess_parse(src, strlen(src), "future.t");
+    check(full == NULL, ".t still requires semicolons");
+    if (full != NULL) tess_program_free(full);
+}
+
 int main(void) {
     test_lexer();
     test_hello();
@@ -318,6 +353,7 @@ int main(void) {
     test_errors();
     test_hex_binary_shift();
     test_deep_nesting();
+    test_future_semicolon_insertion();
     if (failures != 0) {
         fprintf(stderr, "%d frontend failure(s)\n", failures);
         return 1;

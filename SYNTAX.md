@@ -55,11 +55,21 @@ add(a: int, b: int) -> int {
 }
 
 main() {
-    p: Point = Point { x: 1, y: 2 };
+    p: Point = Point.new;
+    p.x = 1;
+    p.y = 2;
     total: int = add(p.x, p.y);
     put(total);
 }
 ```
+
+In `.tf` files a newline ends a statement, so the semicolons can be dropped
+(they stay optional). The rule is Go-style: a newline terminates the statement
+when the last token is an identifier, literal, `)`, `]`, `}`, `return`, `break`
+or `continue`, except inside `(...)` and `[...]`. Multi-line calls and
+parameter lists therefore work unchanged, while a multi-line `{ ... }`
+initializer still needs its commas, and `else` must stay on the same line as
+the closing `}`.
 
 Semantics never differ between dialects - a `.tf` program means exactly the
 same as the equivalent `.t` program. `--deny-warnings` turns the style
@@ -488,7 +498,7 @@ The ternary `?:` is not legacy: it is a supported alternative to the
 ## Implementation status
 
 Audited by running each form through `terra --check` and by scanning every
-file in `examples/` (31 files) and the unit tests. Legend: ✅ implemented,
+file in `examples/` (51 files) and the unit tests. Legend: ✅ implemented,
 ⚠️ only a legacy form is implemented, ❌ not implemented.
 
 | Feature | Status | Notes |

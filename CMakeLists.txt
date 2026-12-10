@@ -137,72 +137,79 @@ if(BUILD_TESTING)
 
     # End-to-end: compile a Tesseract example, build the generated C, run it.
     # The list covers the plain (.t) examples plus the .tes extension form.
-    foreach(example class hello_world even_odd matrix_mult linked_classes
-                    math_demo test_example.tes system_features record_abi
-                    multidim_array string_nul string_methods math_builtins
-                    bitops edge_regressions auto_import syntax_tour nn_xor arc
-                    arc_cycles arc_records arc_stack compound_once recursion
-                    arc_containers arc_autocollect)
+    foreach(example types/class basics/hello_world basics/even_odd
+                    apps/matrix_mult types/linked_classes basics/math_demo
+                    basics/test_example.tes interop/system_features
+                    types/record_abi types/multidim_array types/string_nul
+                    stdlib/string_methods stdlib/math_builtins stdlib/bitops
+                    safety/edge_regressions interop/auto_import
+                    basics/syntax_tour apps/nn_xor memory/arc memory/arc_cycles
+                    memory/arc_records memory/arc_stack safety/compound_once
+                    safety/recursion memory/arc_containers
+                    memory/arc_autocollect future/future_tour.tf)
         unset(example_expect_len)
-        if(example STREQUAL "class")
+        if(example STREQUAL "types/class")
             set(example_expect "world")
-        elseif(example STREQUAL "hello_world")
+        elseif(example STREQUAL "basics/hello_world")
             set(example_expect "Hello, Tesseract!")
-        elseif(example STREQUAL "even_odd")
+        elseif(example STREQUAL "basics/even_odd")
             set(example_expect "Even")
-        elseif(example STREQUAL "linked_classes")
+        elseif(example STREQUAL "types/linked_classes")
             set(example_expect "Doubled:")
-        elseif(example STREQUAL "math_demo")
+        elseif(example STREQUAL "basics/math_demo")
             set(example_expect "sqrt(9)")
-        elseif(example STREQUAL "test_example.tes")
+        elseif(example STREQUAL "basics/test_example.tes")
             set(example_expect "10")
-        elseif(example STREQUAL "system_features")
+        elseif(example STREQUAL "interop/system_features")
             set(example_expect "3")
-        elseif(example STREQUAL "record_abi")
+        elseif(example STREQUAL "types/record_abi")
             set(example_expect "62")
-        elseif(example STREQUAL "multidim_array")
+        elseif(example STREQUAL "types/multidim_array")
             set(example_expect "9")
-        elseif(example STREQUAL "string_nul")
+        elseif(example STREQUAL "types/string_nul")
             set(example_expect "after")
             set(example_expect_len 14)
-        elseif(example STREQUAL "string_methods")
+        elseif(example STREQUAL "stdlib/string_methods")
             set(example_expect "HeLLo, Tesseract!")
-        elseif(example STREQUAL "math_builtins")
+        elseif(example STREQUAL "stdlib/math_builtins")
             set(example_expect "1024")
-        elseif(example STREQUAL "bitops")
+        elseif(example STREQUAL "stdlib/bitops")
             set(example_expect "1024")
-        elseif(example STREQUAL "edge_regressions")
+        elseif(example STREQUAL "safety/edge_regressions")
             set(example_expect "70")
-        elseif(example STREQUAL "auto_import")
+        elseif(example STREQUAL "interop/auto_import")
             set(example_expect "puts imported from stdio.h")
-        elseif(example STREQUAL "syntax_tour")
+        elseif(example STREQUAL "basics/syntax_tour")
             set(example_expect "tour done")
-        elseif(example STREQUAL "nn_xor")
+        elseif(example STREQUAL "apps/nn_xor")
             set(example_expect "predictions:")
-        elseif(example STREQUAL "arc")
+        elseif(example STREQUAL "memory/arc")
             set(example_expect "arc ok")
-        elseif(example STREQUAL "arc_cycles")
+        elseif(example STREQUAL "memory/arc_cycles")
             set(example_expect "cycles ok")
-        elseif(example STREQUAL "arc_records")
+        elseif(example STREQUAL "memory/arc_records")
             set(example_expect "record rc ok")
-        elseif(example STREQUAL "arc_stack")
+        elseif(example STREQUAL "memory/arc_stack")
             set(example_expect "stack ok")
-        elseif(example STREQUAL "compound_once")
+        elseif(example STREQUAL "safety/compound_once")
             set(example_expect "151")
-        elseif(example STREQUAL "recursion")
+        elseif(example STREQUAL "safety/recursion")
             set(example_expect "3628800")
-        elseif(example STREQUAL "arc_containers")
+        elseif(example STREQUAL "memory/arc_containers")
             set(example_expect "containers ok")
-        elseif(example STREQUAL "arc_autocollect")
+        elseif(example STREQUAL "memory/arc_autocollect")
             set(example_expect "auto collect ok")
+        elseif(example STREQUAL "future/future_tour.tf")
+            set(example_expect "3")
         else()
             set(example_expect "Product")
         endif()
         set(example_source "${CMAKE_SOURCE_DIR}/examples/${example}")
-        if(NOT example MATCHES "\\.tes$")
+        if(NOT example MATCHES "\\.(tes|tf)$")
             string(APPEND example_source ".t")
         endif()
         string(REPLACE "." "_" test_name "${example}")
+        string(REPLACE "/" "_" test_name "${test_name}")
         add_test(
             NAME e2e_${test_name}
             COMMAND ${CMAKE_COMMAND}
@@ -243,7 +250,7 @@ if(BUILD_TESTING)
         # The affine ownership checker must accept the programs that do not
         # deliberately alias. The ARC examples are excluded: they share and
         # cycle objects on purpose.
-        if(NOT example MATCHES "^arc")
+        if(NOT example MATCHES "^memory/arc")
             add_test(
                 NAME e2e_${test_name}_ownership
                 COMMAND ${CMAKE_COMMAND}
@@ -260,8 +267,11 @@ if(BUILD_TESTING)
         # A couple of allocation-heavy examples also run under ASan/LSan, so a
         # leak in the generated runtime fails the suite instead of hiding.
         if(NOT MSVC AND NOT APPLE AND
-           (example STREQUAL "class" OR example STREQUAL "string_methods" OR
-            example STREQUAL "arc" OR example STREQUAL "arc_cycles"))
+           (example STREQUAL "types/class" OR
+            example STREQUAL "stdlib/string_methods" OR
+            example STREQUAL "memory/arc" OR
+            example STREQUAL "memory/arc_cycles" OR
+            example STREQUAL "memory/arc_containers"))
             add_test(
                 NAME e2e_${test_name}_leakcheck
                 COMMAND ${CMAKE_COMMAND}
@@ -316,7 +326,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND}
             -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
             -DTERRA_VERSION=${PROJECT_VERSION}
-            -DSOURCE=${CMAKE_SOURCE_DIR}/examples/class.t
+            -DSOURCE=${CMAKE_SOURCE_DIR}/examples/types/class.t
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake
     )
 
@@ -352,7 +362,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND}
             -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
             -DCOMPILER=${CMAKE_C_COMPILER}
-            -DSOURCE=${CMAKE_SOURCE_DIR}/examples/safe_panic.t
+            -DSOURCE=${CMAKE_SOURCE_DIR}/examples/safety/safe_panic.t
             -DSAFE_MODE=1
             -DEXPECT_PANIC=1
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_safe_panic
@@ -367,7 +377,7 @@ if(BUILD_TESTING)
             COMMAND ${CMAKE_COMMAND}
                 -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
                 -DCOMPILER=${CMAKE_C_COMPILER}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/examples/${panic}.t
+                -DSOURCE=${CMAKE_SOURCE_DIR}/examples/safety/${panic}.t
                 -DSAFE_MODE=1
                 -DEXPECT_PANIC=1
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${panic}

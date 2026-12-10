@@ -92,6 +92,13 @@ typedef struct {
     const char *error;
     size_t error_start;
     size_t error_end;
+    /* Automatic statement termination for the future dialect (.tf): a
+     * newline after a token that can end a statement becomes a SEMI token. */
+    bool future_dialect;
+    bool have_prev;
+    tess_token_kind prev_kind;
+    int bracket_depth; /* inside (...) or [...]: newlines do not terminate */
+    bool saw_newline;
 } tess_lexer;
 
 void tess_lexer_init(tess_lexer *lx, const char *src, size_t len);

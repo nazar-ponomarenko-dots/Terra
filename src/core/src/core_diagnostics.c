@@ -92,7 +92,7 @@ static const diagnostic_doc diagnostic_docs[] = {
     {"E1004", "E1004: unknown string method\n\n"
               "String methods are built into the language rather than looked "
               "up at runtime. See the list in the README or "
-              "`examples/string_methods.t` for the supported names."},
+              "`examples/stdlib/string_methods.t` for the supported names."},
     {"E1005", "E1005: unknown type\n\n"
               "The type name is not a primitive, a declared class, or a "
               "record. Types must be declared before they are used, so "

@@ -55,7 +55,7 @@ Slices derived from raw pointers, FFI calls, or unsafe functions also remain
 inside the unsafe boundary when they are indexed, sliced, or passed onward.
 Use `secure_zero(bytes)` for a `slice[u8]` when secret bytes must be erased;
 the generated runtime uses volatile stores and a compiler memory barrier
-([example](examples/secure_zero.t)).
+([example](examples/memory/secure_zero.t)).
 
 ```tesseract
 fn max(a: int, b: int) -> int {
@@ -86,13 +86,17 @@ Python-style string methods (including `split` and `join`), checked string
 parsing via `int_from_str`/`float_from_str`, native interop via
 `import "header.h"` with
 automatic prototype parsing (functions become callable without `extern fn`,
-see [auto_import.t](examples/auto_import.t), [c_import.t](examples/c_import.t)
-and [c_file.t](examples/c_file.t)), and freestanding objects via
+see [auto_import.t](examples/interop/auto_import.t), [c_import.t](examples/interop/c_import.t)
+and [c_file.t](examples/interop/c_file.t)), and freestanding objects via
 `--freestanding`.
 File-based Tesseract module imports remain unsupported; executable builds are
 POSIX-only, while C source generation works on all supported platforms.
 
 Small scoped tasks: [road.txt](road.txt) · full plan: [ROADMAP.md](ROADMAP.md).
+
+Examples are grouped by task: `basics/`, `types/`, `stdlib/`, `memory/`,
+`safety/`, `interop/`, `apps/`, the `future/` dialect (`.tf`) and the numbered
+`tutorial/` lessons.
 
 ## 📋 Requirements
 

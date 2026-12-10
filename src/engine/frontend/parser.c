@@ -2399,6 +2399,7 @@ tess_program *tess_parse_fix(const char *src, size_t len, const char *path,
     p.cur.kind = TESS_TOK_EOF;
     p.next.kind = TESS_TOK_EOF;
     tess_lexer_init(&p.lx, source, len);
+    p.lx.future_dialect = program->future_dialect;
     lex_into(&p, &p.cur);
     if (!p.failed) {
         lex_into(&p, &p.next);

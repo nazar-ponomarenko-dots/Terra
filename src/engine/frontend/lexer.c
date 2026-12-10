@@ -60,6 +60,29 @@ static bool fail(tess_lexer *lx, const char *message, size_t at) {
     return false;
 }
 
+/* Tokens after which a newline ends the statement (Go-style rule). */
+static bool can_end_statement(tess_token_kind kind) {
+    switch (kind) {
+        case TESS_TOK_IDENT:
+        case TESS_TOK_INT:
+        case TESS_TOK_FLOAT:
+        case TESS_TOK_STRING:
+        case TESS_TOK_RAW_STRING:
+        case TESS_TOK_KW_RETURN:
+        case TESS_TOK_KW_BREAK:
+        case TESS_TOK_KW_CONTINUE:
+        case TESS_TOK_KW_TRUE:
+        case TESS_TOK_KW_FALSE:
+        case TESS_TOK_KW_NULL:
+        case TESS_TOK_RPAREN:
+        case TESS_TOK_RBRACKET:
+        case TESS_TOK_RBRACE:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void tess_lexer_init(tess_lexer *lx, const char *src, size_t len) {
     lx->src = src;
     lx->len = len;
@@ -75,11 +98,13 @@ void tess_lexer_init(tess_lexer *lx, const char *src, size_t len) {
 }
 
 static bool skip_space_and_comments(tess_lexer *lx) {
+    lx->saw_newline = false;
     for (;;) {
         while (lx->pos < lx->len) {
             unsigned char c = (unsigned char)lx->src[lx->pos];
             if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' ||
                 c == '\v') {
+                if (c == '\n') lx->saw_newline = true;
                 lx->pos++;
             } else {
                 break;
@@ -100,6 +125,7 @@ static bool skip_space_and_comments(tess_lexer *lx) {
             lx->pos += 2;
             while (lx->pos + 1 < lx->len &&
                    !(lx->src[lx->pos] == '*' && lx->src[lx->pos + 1] == '/')) {
+                if (lx->src[lx->pos] == '\n') lx->saw_newline = true;
                 lx->pos++;
             }
             if (lx->pos + 1 >= lx->len) {
@@ -251,13 +277,7 @@ static bool one(tess_lexer *lx, tess_token *out, tess_token_kind kind,
     return true;
 }
 
-bool tess_lexer_next(tess_lexer *lx, tess_token *out) {
-    if (!skip_space_and_comments(lx)) {
-        out->kind = TESS_TOK_EOF;
-        out->start = lx->pos;
-        out->end = lx->pos;
-        return false;
-    }
+static bool lex_after_space(tess_lexer *lx, tess_token *out) {
     if (lx->pos >= lx->len) {
         out->kind = TESS_TOK_EOF;
         out->start = lx->len;
@@ -362,6 +382,38 @@ bool tess_lexer_next(tess_lexer *lx, tess_token *out) {
             break;
     }
     return fail(lx, "unexpected character", at);
+}
+
+bool tess_lexer_next(tess_lexer *lx, tess_token *out) {
+    if (lx == NULL || out == NULL) return false;
+    if (!skip_space_and_comments(lx)) {
+        out->kind = TESS_TOK_EOF;
+        out->start = lx->pos;
+        out->end = lx->pos;
+        return false;
+    }
+    /* Future dialect: a newline terminates a statement, unless we are inside
+     * parentheses or brackets. Semicolons stay valid and are never doubled. */
+    if (lx->future_dialect && lx->saw_newline && lx->bracket_depth == 0 &&
+        lx->have_prev && can_end_statement(lx->prev_kind)) {
+        lx->prev_kind = TESS_TOK_SEMI;
+        out->kind = TESS_TOK_SEMI;
+        out->start = lx->pos;
+        out->end = lx->pos;
+        return true;
+    }
+    bool ok = lex_after_space(lx, out);
+    if (ok) {
+        lx->prev_kind = out->kind;
+        lx->have_prev = true;
+        if (out->kind == TESS_TOK_LPAREN || out->kind == TESS_TOK_LBRACKET) {
+            lx->bracket_depth++;
+        } else if ((out->kind == TESS_TOK_RPAREN ||
+                    out->kind == TESS_TOK_RBRACKET) && lx->bracket_depth > 0) {
+            lx->bracket_depth--;
+        }
+    }
+    return ok;
 }
 
 const char *tess_token_kind_name(tess_token_kind kind) {
