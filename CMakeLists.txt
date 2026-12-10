@@ -98,7 +98,7 @@ if(BUILD_TESTING)
                     math_demo test_example.tes system_features record_abi
                     multidim_array string_nul string_methods math_builtins
                     bitops edge_regressions auto_import syntax_tour nn_xor arc
-                    arc_cycles arc_records)
+                    arc_cycles arc_records arc_stack)
         unset(example_expect_len)
         if(example STREQUAL "class")
             set(example_expect "world")
@@ -141,6 +141,8 @@ if(BUILD_TESTING)
             set(example_expect "cycles ok")
         elseif(example STREQUAL "arc_records")
             set(example_expect "record rc ok")
+        elseif(example STREQUAL "arc_stack")
+            set(example_expect "stack ok")
         else()
             set(example_expect "Product")
         endif()

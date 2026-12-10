@@ -32,6 +32,7 @@ typedef struct {
     char **owned_names;       // Locals owning a reference-counted object
     char **owned_classes;     // Their class names
     char *owned_released;     // 1 once the reference was released
+    char *owned_stack;        // 1 when the storage is a stack slot
     size_t owned_count;
     size_t owned_cap;
     unsigned long temp_counter; // Unique names for generated temporaries
@@ -42,6 +43,7 @@ typedef struct {
     const char *fn_return_type; // Declared return type for safe conversions
     bool freestanding;
     bool safe;                 // Emit runtime-checked arithmetic and indexing
+    tess_stmt *current_scope_body; // Block being generated (for escape analysis)
 } c99_codegen;
 
 /**

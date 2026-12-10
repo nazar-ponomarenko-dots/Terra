@@ -326,6 +326,7 @@ static bool mark_owned_var(c99_codegen *gen, const char *name,
     if (idx >= 0) {
         gen->owned_classes[idx] = (char*)cls;
         gen->owned_released[idx] = 0;
+        gen->owned_stack[idx] = 0;
         return false;
     }
     if (gen->owned_count == gen->owned_cap) {
@@ -339,11 +340,15 @@ static bool mark_owned_var(c99_codegen *gen, const char *name,
         char *released = realloc(gen->owned_released, cap);
         if (released == NULL) { gen->failed = true; return false; }
         gen->owned_released = released;
+        char *stack = realloc(gen->owned_stack, cap);
+        if (stack == NULL) { gen->failed = true; return false; }
+        gen->owned_stack = stack;
         gen->owned_cap = cap;
     }
     gen->owned_names[gen->owned_count] = (char*)name;
     gen->owned_classes[gen->owned_count] = (char*)cls;
     gen->owned_released[gen->owned_count] = 0;
+    gen->owned_stack[gen->owned_count] = 0;
     gen->owned_count++;
     return true;
 }
@@ -362,6 +367,19 @@ static bool record_needs_rc(c99_codegen *gen, const char *name);
 static void append_owned_release(c99_codegen *gen, size_t idx) {
     const char *name = gen->owned_names[idx];
     const char *type = gen->owned_classes[idx];
+    if (gen->owned_stack != NULL && gen->owned_stack[idx] != 0) {
+        /* Fail closed: if the escape analysis was wrong, abort instead of
+         * letting a pointer to a dead stack frame survive. */
+        gen->runtime_used |= RT_PANIC;
+        append_indent(gen);
+        append_fprintf(gen,
+            "if (terra_rc_count(%s) != 1) terra_panic(\"stack object escaped its scope\");\n",
+            name);
+        append_indent(gen);
+        append_fprintf(gen, "terra_rc_release(%s);\n", name);
+        gen->owned_released[idx] = 1;
+        return;
+    }
     append_indent(gen);
     if (type != NULL && is_record_name(gen, type))
         append_fprintf(gen, "%s_rc_release(&%s);\n", type, name);
@@ -419,6 +437,145 @@ static bool expr_produces_owned(c99_codegen *gen, tess_expr *value) {
                                    callee->as.member.name);
     if (ret != NULL && is_class_name(gen, ret)) return true;
     return ret != NULL && is_record_name(gen, ret) && record_needs_rc(gen, ret);
+}
+
+/* Conservative escape analysis for stack allocation (M3 prototype).
+ *
+ * `expr_escapes` answers whether `name` may leave the current block through
+ * this expression. `object_position` is true while walking the object of a
+ * member access or the base of an index, where the object itself is not used
+ * as a value. `expose` is used for address-of: every occurrence counts.
+ * Unknown constructs count as escapes, so a missed case only disables the
+ * optimization, never allows a dangling reference. */
+static bool expr_escapes(tess_expr *e, const char *name,
+                         bool object_position, bool expose) {
+    if (e == NULL) return false;
+    switch (e->kind) {
+        case TESS_EXPR_INT:
+        case TESS_EXPR_FLOAT:
+        case TESS_EXPR_STRING:
+        case TESS_EXPR_BOOL:
+        case TESS_EXPR_NULL:
+        case TESS_EXPR_MODULE:
+            return false;
+        case TESS_EXPR_IDENT:
+            return e->as.ident != NULL && strcmp(e->as.ident, name) == 0 &&
+                   (expose || !object_position);
+        case TESS_EXPR_MEMBER:
+            return expr_escapes(e->as.member.object, name, true, expose);
+        case TESS_EXPR_INDEX:
+            return expr_escapes(e->as.index.object, name, true, expose) ||
+                   expr_escapes(e->as.index.index, name, false, expose);
+        case TESS_EXPR_CALL: {
+            if (e->as.call.callee != NULL) {
+                if (e->as.call.callee->kind == TESS_EXPR_MEMBER) {
+                    /* The receiver is passed to the method: it escapes. */
+                    if (expr_escapes(e->as.call.callee->as.member.object,
+                                     name, false, expose))
+                        return true;
+                } else if (expr_escapes(e->as.call.callee, name, false,
+                                        expose)) {
+                    return true;
+                }
+            }
+            for (size_t i = 0; i < e->as.call.arg_count; i++)
+                if (expr_escapes(e->as.call.args[i], name, false, expose))
+                    return true;
+            return false;
+        }
+        case TESS_EXPR_ASSIGN:
+            return expr_escapes(e->as.assign.target, name, false, expose) ||
+                   expr_escapes(e->as.assign.value, name, false, expose);
+        case TESS_EXPR_BINARY:
+            return expr_escapes(e->as.binary.lhs, name, false, expose) ||
+                   expr_escapes(e->as.binary.rhs, name, false, expose);
+        case TESS_EXPR_UNARY:
+            if (e->as.unary.op == TESS_UN_ADDRESS)
+                return expr_escapes(e->as.unary.operand, name, true, true);
+            return expr_escapes(e->as.unary.operand, name, false, expose);
+        case TESS_EXPR_TERNARY:
+            return expr_escapes(e->as.ternary.cond, name, false, expose) ||
+                   expr_escapes(e->as.ternary.then_expr, name, false, expose) ||
+                   expr_escapes(e->as.ternary.else_expr, name, false, expose);
+        case TESS_EXPR_ARRAY:
+            for (size_t i = 0; i < e->as.array.count; i++)
+                if (expr_escapes(e->as.array.items[i], name, false, expose))
+                    return true;
+            return false;
+        case TESS_EXPR_SLICE:
+            /* Slices point into the object; any slice use escapes. */
+            return true;
+        case TESS_EXPR_RECORD_INIT:
+            for (size_t i = 0; i < e->as.record_init.count; i++)
+                if (expr_escapes(e->as.record_init.values[i], name, false,
+                                 expose))
+                    return true;
+            return false;
+        default:
+            return true;
+    }
+}
+
+/* Does `name` escape within `st`? `decl` is the declaration statement of the
+ * candidate, which is the only place where assigning to `name` is expected. */
+static bool stmt_escapes(tess_stmt *st, const char *name, tess_stmt *decl) {
+    if (st == NULL) return false;
+    switch (st->kind) {
+        case TESS_STMT_EMPTY:
+        case TESS_STMT_CLASS:
+        case TESS_STMT_RECORD:
+        case TESS_STMT_FN:
+        case TESS_STMT_IMPORT:
+        case TESS_STMT_LINK:
+        case TESS_STMT_BREAK:
+        case TESS_STMT_CONTINUE:
+            return false;
+        case TESS_STMT_ASM:
+            return true;
+        case TESS_STMT_EXPR:
+            return expr_escapes(st->as.expr, name, false, false);
+        case TESS_STMT_ASSIGN:
+            if (st->as.assign.target != NULL &&
+                st->as.assign.target->kind == TESS_EXPR_IDENT &&
+                st->as.assign.target->as.ident != NULL &&
+                strcmp(st->as.assign.target->as.ident, name) == 0) {
+                if (st != decl) return true; /* reassigned */
+                return expr_escapes(st->as.assign.value, name, false, false);
+            }
+            return expr_escapes(st->as.assign.target, name, false, false) ||
+                   expr_escapes(st->as.assign.value, name, false, false);
+        case TESS_STMT_IF:
+            return expr_escapes(st->as.if_stmt.cond, name, false, false) ||
+                   stmt_escapes(st->as.if_stmt.then_branch, name, decl) ||
+                   stmt_escapes(st->as.if_stmt.else_branch, name, decl);
+        case TESS_STMT_WHILE:
+            return expr_escapes(st->as.while_stmt.cond, name, false, false) ||
+                   stmt_escapes(st->as.while_stmt.body, name, decl);
+        case TESS_STMT_RETURN:
+            return expr_escapes(st->as.ret, name, false, false);
+        case TESS_STMT_BLOCK:
+            for (size_t i = 0; i < st->as.block.count; i++)
+                if (stmt_escapes(st->as.block.items[i], name, decl))
+                    return true;
+            return false;
+        case TESS_STMT_UNSAFE:
+            return stmt_escapes(st->as.unsafe_body, name, decl);
+        case TESS_STMT_FOR:
+            if (st->as.for_stmt.foreach) {
+                if (st->as.for_stmt.foreach_var != NULL &&
+                    strcmp(st->as.for_stmt.foreach_var, name) == 0)
+                    return true;
+                return expr_escapes(st->as.for_stmt.iterable, name, false,
+                                    false) ||
+                       stmt_escapes(st->as.for_stmt.body, name, decl);
+            }
+            return stmt_escapes(st->as.for_stmt.init, name, decl) ||
+                   expr_escapes(st->as.for_stmt.condition, name, false, false) ||
+                   expr_escapes(st->as.for_stmt.step, name, false, false) ||
+                   stmt_escapes(st->as.for_stmt.body, name, decl);
+        default:
+            return true;
+    }
 }
 
 /* Return `value` to the caller. The caller becomes the owner of the returned
@@ -3077,13 +3234,16 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt);
  * because the surrounding `if`/`while` already printed the braces. */
 static void c99_codegen_body(c99_codegen *gen, tess_stmt *body) {
     if (body == NULL) return;
+    tess_stmt *saved_scope = gen->current_scope_body;
     if (body->kind == TESS_STMT_BLOCK) {
+        gen->current_scope_body = body;
         for (size_t i = 0; i < body->as.block.count; i++) {
             c99_codegen_stmt(gen, body->as.block.items[i]);
         }
     } else {
         c99_codegen_stmt(gen, body);
     }
+    gen->current_scope_body = saved_scope;
 }
 
 static void c99_codegen_array_initializer(c99_codegen *gen, tess_expr *expr) {
@@ -3299,6 +3459,67 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                             if (value_class != NULL &&
                                 is_class_name(gen, value_class))
                                 class_type = value_class;
+                        }
+                        bool init_call = stmt->as.assign.value != NULL &&
+                            stmt->as.assign.value->kind == TESS_EXPR_CALL &&
+                            stmt->as.assign.value->as.call.callee != NULL &&
+                            stmt->as.assign.value->as.call.callee->kind == TESS_EXPR_MEMBER &&
+                            stmt->as.assign.value->as.call.callee->as.member.name != NULL &&
+                            strcmp(stmt->as.assign.value->as.call.callee->as.member.name,
+                                   "init") == 0;
+                        const char *constructed = class_type != NULL
+                            ? construction_class(gen, stmt->as.assign.value)
+                            : NULL;
+                        /* No escape: the object is only read or written
+                         * through itself, so its storage can live on the
+                         * stack. A runtime check at scope exit aborts if the
+                         * analysis was ever wrong. */
+                        if (class_type != NULL &&
+                            stmt->as.assign.declared_type == NULL &&
+                            gen->current_scope_body != NULL &&
+                            !gen->freestanding &&
+                            constructed != NULL &&
+                            strcmp(constructed, class_type) == 0 &&
+                            (!init_call ||
+                             class_has_method(gen, class_type, "init")) &&
+                            !stmt_escapes(gen->current_scope_body, name, stmt)) {
+                            unsigned long id = gen->temp_counter++;
+                            /* The header and the payload share one aggregate so
+                             * the payload keeps its own effective type. */
+                            append_fprintf(gen,
+                                "struct { TerraAlign __terra_hdr_%lu[(TERRA_RC_OFFSET + sizeof(TerraAlign) - 1) / sizeof(TerraAlign)]; %s value; } __terra_stack_%lu = {0};\n",
+                                id, class_type, id);
+                            append_indent(gen);
+                            append_fprintf(gen, "%s* ", class_type);
+                            append_ident(gen, name);
+                            append_fprintf(gen,
+                                " = &__terra_stack_%lu.value;\n", id);
+                            append_indent(gen);
+                            append_fprintf(gen,
+                                "terra_rc_init_stack((void*)&__terra_stack_%lu, %s_rc_deinit, %s_rc_children);\n",
+                                id, class_type, class_type);
+                            if (init_call) {
+                                append_indent(gen);
+                                append_fprintf(gen, "%s_init(", class_type);
+                                append_ident(gen, name);
+                                for (size_t ai = 0;
+                                     ai < stmt->as.assign.value->as.call.arg_count;
+                                     ai++) {
+                                    append_str(gen, ", ");
+                                    c99_codegen_assignment_value(gen,
+                                        method_param_type_name(gen, class_type,
+                                                               "init", ai),
+                                        stmt->as.assign.value->as.call.args[ai]);
+                                }
+                                append_str(gen, ");\n");
+                            }
+                            mark_declared_var(gen, name);
+                            record_var_class(gen, name, class_type);
+                            mark_owned_var(gen, name, class_type);
+                            long stack_idx = owned_index(gen, name);
+                            if (stack_idx >= 0)
+                                gen->owned_stack[stack_idx] = 1;
+                            break;
                         }
                         if (class_type != NULL) {
                             append_fprintf(gen, "%s* ", class_type);
@@ -4029,10 +4250,13 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             size_t saved_declared = gen->declared_count;
             size_t saved_vars = gen->var_count;
             size_t saved_owned = gen->owned_count;
+            tess_stmt *saved_scope = gen->current_scope_body;
+            gen->current_scope_body = stmt;
             gen->indent_level++;
             for (size_t i = 0; i < stmt->as.block.count; i++) {
                 c99_codegen_stmt(gen, stmt->as.block.items[i]);
             }
+            gen->current_scope_body = saved_scope;
             release_owned_since(gen, saved_owned);
             gen->owned_count = saved_owned;
             gen->declared_count = saved_declared;
@@ -4173,9 +4397,11 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
     }
     
     // Generate method body
+    tess_stmt *saved_scope = gen->current_scope_body;
     if (method->body && method->body->kind != TESS_STMT_EMPTY) {
         if (method->body->kind == TESS_STMT_BLOCK) {
             // Method has a block body
+            gen->current_scope_body = method->body;
             for (size_t i = 0; i < method->body->as.block.count; i++) {
                 c99_codegen_stmt(gen, method->body->as.block.items[i]);
             }
@@ -4184,6 +4410,7 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
             c99_codegen_stmt(gen, method->body);
         }
     }
+    gen->current_scope_body = saved_scope;
     
     bool ends_with_return = false;
     if (method->body) {
@@ -4698,9 +4925,11 @@ bool c99_codegen_init(c99_codegen *gen, size_t initial_capacity) {
     gen->owned_names = NULL;
     gen->owned_classes = NULL;
     gen->owned_released = NULL;
+    gen->owned_stack = NULL;
     gen->owned_count = 0;
     gen->owned_cap = 0;
     gen->temp_counter = 0;
+    gen->current_scope_body = NULL;
 
     return true;
 }
@@ -4740,9 +4969,11 @@ void c99_codegen_destroy(c99_codegen *gen) {
     free(gen->owned_names);
     free(gen->owned_classes);
     free(gen->owned_released);
+    free(gen->owned_stack);
     gen->owned_names = NULL;
     gen->owned_classes = NULL;
     gen->owned_released = NULL;
+    gen->owned_stack = NULL;
     gen->owned_count = 0;
     gen->owned_cap = 0;
 }
@@ -4956,6 +5187,24 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    h->state = TERRA_RC_DEAD;\n"
         "    terra_rc_unregister(h);\n"
         "    if(h->deinit != NULL) h->deinit(obj);\n"
+        "}\n"
+        "TERRA_MAYBE_UNUSED static size_t terra_rc_count(void* obj){\n"
+        "    if(obj == NULL || !terra_rc_is_counted(obj)) return 0;\n"
+        "    return terra_rc_header(obj)->count;\n"
+        "}\n"
+        "/* Initialize an RC header for an object whose storage is a stack slot.\n"
+        " * It is not registered with the collector: it cannot outlive the frame. */\n"
+        "TERRA_MAYBE_UNUSED static void terra_rc_init_stack(void* base, void (*deinit)(void*), void (*children)(void*, void (*)(void*))){\n"
+        "    TerraRCHeader* h = (TerraRCHeader*)base;\n"
+        "    h->count = 1;\n"
+        "    h->state = TERRA_RC_ALIVE;\n"
+        "    h->deinit = deinit;\n"
+        "    h->children = children;\n"
+        "    h->magic = TERRA_RC_MAGIC;\n"
+        "    h->trial = 0;\n"
+        "    h->mark = 0;\n"
+        "    h->next = NULL;\n"
+        "    h->prev = NULL;\n"
         "}\n"
         "/* Weak references: a weak pointer does not own a reference. Borrowing\n"
         " * returns NULL once the object was finalized; ownership is established\n"

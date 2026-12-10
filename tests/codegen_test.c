@@ -535,6 +535,80 @@ static void test_reference_counting_codegen(void) {
     tess_program_free(program);
 }
 
+static void test_stack_allocation_codegen(void) {
+    const char *non_escaping =
+        "class Point { x: int; }\n"
+        "fn main() { let p = Point.new; p.x = 1; put(p.x); }\n";
+    tess_program *program = parse("stack1.t", non_escaping);
+    check(program != NULL, "non-escaping program parses");
+    if (program != NULL) {
+        check(tess_sema_check(program, non_escaping, strlen(non_escaping),
+                              "stack1.t"),
+              "non-escaping program passes sema");
+        char *code = c99_codegen_generate(program);
+        check(code != NULL, "non-escaping program generates");
+        if (code != NULL) {
+            check(strstr(code, "__terra_stack_") != NULL,
+                  "a non-escaping object uses stack storage");
+            check(strstr(code, "escaped its scope") != NULL,
+                  "stack storage is guarded by a runtime escape check");
+            check(strstr(code, "terra_rc_calloc(1, sizeof(Point)") == NULL,
+                  "a non-escaping object is not heap allocated");
+            free(code);
+        }
+        tess_program_free(program);
+    }
+
+    const char *escaping =
+        "class Point { x: int; }\n"
+        "class Holder { p: Point; }\n"
+        "fn main() {\n"
+        "    let h = Holder.new;\n"
+        "    let p = Point.new;\n"
+        "    h.p = p;\n"
+        "    put(h.p.x);\n"
+        "}\n";
+    program = parse("stack2.t", escaping);
+    check(program != NULL, "escaping program parses");
+    if (program != NULL) {
+        check(tess_sema_check(program, escaping, strlen(escaping),
+                              "stack2.t"),
+              "escaping program passes sema");
+        char *code = c99_codegen_generate(program);
+        check(code != NULL, "escaping program generates");
+        if (code != NULL) {
+            check(strstr(code, "terra_rc_calloc(1, sizeof(Point)") != NULL,
+                  "an object stored into a field stays on the heap");
+            free(code);
+        }
+        tess_program_free(program);
+    }
+
+    const char *weak_use =
+        "class Point { x: int; }\n"
+        "fn main() {\n"
+        "    let p = Point.new;\n"
+        "    let w = weak(p);\n"
+        "    p.x = 1;\n"
+        "    put(strong(w).x);\n"
+        "}\n";
+    program = parse("stack3.t", weak_use);
+    check(program != NULL, "weak-use program parses");
+    if (program != NULL) {
+        check(tess_sema_check(program, weak_use, strlen(weak_use),
+                              "stack3.t"),
+              "weak-use program passes sema");
+        char *code = c99_codegen_generate(program);
+        check(code != NULL, "weak-use program generates");
+        if (code != NULL) {
+            check(strstr(code, "terra_rc_calloc(1, sizeof(Point)") != NULL,
+                  "an object observed weakly stays on the heap");
+            free(code);
+        }
+        tess_program_free(program);
+    }
+}
+
 int main(void) {
     test_basic_generation();
     test_put_string_variable();
@@ -556,6 +630,7 @@ int main(void) {
     test_safe_bounds_codegen();
     test_safe_negation_codegen();
     test_reference_counting_codegen();
+    test_stack_allocation_codegen();
 
     if (failures != 0) {
         fprintf(stderr, "%d codegen test(s) failed\n", failures);

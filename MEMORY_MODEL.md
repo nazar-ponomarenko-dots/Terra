@@ -1,12 +1,12 @@
 # Terra Memory Model
 
-Status: **direction chosen; M1, M2 and M4 implemented.** The generated
+Status: **direction chosen; M1, M2, M3 (prototype) and M4 implemented.** The generated
 runtime has a process-lifetime region arena and automatic reference counting:
 counted allocations with a per-object finalizer, retain on aliasing and field
 stores, release on overwrite and at every scope exit, and ownership transfer
 on `return`. `weak`/`strong` references and an explicit trial-deletion cycle
 collector (`collect()`) are available. Memory is not returned to the OS before
-exit, and the escape analysis and strict ownership mode are still proposed.
+exit; the strict ownership mode is still proposed.
 Terra has no tracing garbage collector, so this document is the single place
 to check later work against.
 
@@ -149,6 +149,17 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   records. Known gap: records copied inside arrays or slices. Acceptance:
   LSan/Valgrind clean on every example (done), acyclic graphs finalized before
   exit (done).
+- **M3: escape analysis (prototype).** A conservative AST analysis decides
+  whether a class local can leave its block. It only allows the object to be
+  used through itself (member access, indexing); storing it, passing it to a
+  call, returning it, taking its address, slicing it, or observing it weakly
+  counts as an escape, and unknown constructs count as escapes. Non-escaping
+  `Class.new` / `Class.init(...)` declarations are placed in a stack slot that
+  shares one aggregate with the RC header (so the payload keeps its effective
+  type). A runtime check at scope exit aborts with "stack object escaped its
+  scope" if the count is not one, so a wrong analysis fails closed instead of
+  leaving a dangling stack pointer. Method receivers always escape, so the
+  optimization is currently limited to objects used only through their fields.
 - **M4: cycle collector (done, explicit).** `collect()` runs trial deletion
   over the registry of counted objects. RC counts act as roots: after every
   internal edge is subtracted, an object with a positive remainder is
