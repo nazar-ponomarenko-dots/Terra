@@ -1221,6 +1221,8 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                         return TYPE_NULL;
                     }
                     if (strcmp(name, "collect") == 0) return TYPE_NULL;
+                    if (strcmp(name, "spawn") == 0) return TYPE_POINTER;
+                    if (strcmp(name, "wait") == 0) return TYPE_NULL;
                 }
             } else if (e->as.call.callee != NULL &&
                        e->as.call.callee->kind == TESS_EXPR_MEMBER &&
@@ -2147,6 +2149,27 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                     
                     /* Type checking for built-in arguments */
                     const char *builtin_name = callee->as.ident;
+                    if (strcmp(builtin_name, "spawn") == 0) {
+                        if (argc < 1 || e->as.call.args[0] == NULL ||
+                            e->as.call.args[0]->kind != TESS_EXPR_IDENT) {
+                            report(s, e->start, e->end,
+                                   "`spawn` expects a function name as its first argument");
+                            return false;
+                        }
+                        if (fn_table_find(&s->fns, NULL,
+                                          e->as.call.args[0]->as.ident) == NULL) {
+                            char msg[256];
+                            snprintf(msg, sizeof msg,
+                                     "`spawn` target `%s` is not a known function",
+                                     e->as.call.args[0]->as.ident);
+                            report(s, e->as.call.args[0]->start,
+                                   e->as.call.args[0]->end, msg);
+                            return false;
+                        }
+                        if (!check_fn_call(s, e->as.call.args[0], argc - 1,
+                                           e->as.call.args + 1))
+                            return false;
+                    }
                     bool output_builtin =
                         strcmp(builtin_name, "put") == 0 ||
                         strcmp(builtin_name, "print") == 0 ||
@@ -4961,7 +4984,9 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
         scope_define(s.scope, "float_from_str", SYM_BUILTIN, TYPE_BOOL, NULL, 2, false) &&
         scope_define(s.scope, "weak",   SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
         scope_define(s.scope, "strong", SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
-        scope_define(s.scope, "collect", SYM_BUILTIN, TYPE_NULL, NULL, 0, false);
+        scope_define(s.scope, "collect", SYM_BUILTIN, TYPE_NULL, NULL, 0, false) &&
+        scope_define(s.scope, "spawn",  SYM_BUILTIN, TYPE_NULL, NULL, 1, true) &&
+        scope_define(s.scope, "wait",   SYM_BUILTIN, TYPE_NULL, NULL, 1, false);
 
     /* Built-in native modules available for `import`. */
     const char *native_modules[] = {"math", "c", "std", "libc"};

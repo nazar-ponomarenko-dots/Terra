@@ -45,6 +45,8 @@ typedef struct {
     bool safe;                 // Emit runtime-checked arithmetic and indexing
     tess_stmt *current_scope_body; // Block being generated (for escape analysis)
     bool threaded;             // Program uses parallel loops (atomic RC)
+    bool uses_spawn;           // Program starts threads with spawn()
+    int spawn_next_id;         // Next generated spawn wrapper id
 } c99_codegen;
 
 /**

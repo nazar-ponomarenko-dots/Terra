@@ -1068,6 +1068,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     expr->as.call.arg_count == 1)
                     return expr_type_name(gen, expr->as.call.args[0]);
                 if (strcmp(name, "collect") == 0) return "void";
+                if (strcmp(name, "spawn") == 0) return "void*";
+                if (strcmp(name, "wait") == 0) return "void";
                 const char *ret = fn_ret_type_name(gen, name);
                 if (ret != NULL) {
                     if (strcmp(ret, "slice") == 0 ||
@@ -2020,6 +2022,18 @@ static bool class_has_method(c99_codegen *gen, const char *cls,
         if (strcmp(c->methods[i].name, method) == 0) return true;
     }
     return false;
+}
+
+/* The AST declaration of a top-level Terra function, or NULL. */
+static tess_stmt *find_fn_decl(c99_codegen *gen, const char *name) {
+    if (gen == NULL || gen->program == NULL || name == NULL) return NULL;
+    for (size_t i = 0; i < gen->program->count; i++) {
+        tess_stmt *st = gen->program->items[i];
+        if (st != NULL && st->kind == TESS_STMT_FN && st->as.fn.name != NULL &&
+            strcmp(st->as.fn.name, name) == 0)
+            return st;
+    }
+    return NULL;
 }
 
 /* Declared return type (Tesseract-level) of the top-level fn `name`, or NULL
@@ -3003,6 +3017,48 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             if (!expr->as.call.callee) {
                 gen->failed = true;
                 append_str(gen, "/* UNSUPPORTED_CALL */");
+            } else if (call_name != NULL && strcmp(call_name, "spawn") == 0) {
+                /* spawn(worker, args...): start `worker(args...)` on a new
+                 * thread. Class arguments are retained for the thread and
+                 * released by the generated drop function after the call. */
+                int id = expr->as.call.spawn_id;
+                tess_stmt *worker = expr->as.call.arg_count > 0 &&
+                                    expr->as.call.args[0] != NULL &&
+                                    expr->as.call.args[0]->kind == TESS_EXPR_IDENT
+                    ? find_fn_decl(gen, expr->as.call.args[0]->as.ident) : NULL;
+                if (id <= 0 || worker == NULL) {
+                    gen->failed = true;
+                    break;
+                }
+                gen->uses_spawn = true;
+                gen->threaded = true;
+                append_fprintf(gen,
+                    "terra_spawn(__terra_spawn_wrap_%d, __terra_spawn_drop_%d, &(__terra_spawn_args_%d){",
+                    id, id, id);
+                if (expr->as.call.arg_count <= 1) {
+                    append_str(gen, "0");
+                }
+                for (size_t i = 1; i < expr->as.call.arg_count; i++) {
+                    if (i > 1) append_str(gen, ", ");
+                    append_fprintf(gen, ".a%zu = ", i - 1);
+                    const char *ptype =
+                        i - 1 < worker->as.fn.param_count
+                            ? worker->as.fn.params[i - 1].type : NULL;
+                    bool owns_class = ptype != NULL &&
+                        is_class_name(gen, ptype);
+                    if (owns_class) append_str(gen, "terra_rc_retain(");
+                    c99_codegen_assignment_value(gen, ptype,
+                                                 expr->as.call.args[i]);
+                    if (owns_class) append_str(gen, ")");
+                }
+                append_fprintf(gen, "}, sizeof(__terra_spawn_args_%d))", id);
+                break;
+            } else if (call_name != NULL && strcmp(call_name, "wait") == 0 &&
+                       expr->as.call.arg_count == 1) {
+                append_str(gen, "terra_join(");
+                c99_codegen_expr(gen, expr->as.call.args[0]);
+                append_str(gen, ")");
+                break;
             } else if (call_name != NULL &&
                        (strcmp(call_name, "put") == 0 ||
                         strcmp(call_name, "print") == 0 ||
@@ -4914,6 +4970,165 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
     reset_function_state(gen);
 }
 
+/* Collect every `spawn(...)` site first: the wrapper functions and argument
+ * structs must be emitted before the bodies that call them, and each call
+ * node remembers its wrapper id. */
+static void spawn_walk_expr(c99_codegen *gen, tess_expr *e);
+static void spawn_walk_stmt(c99_codegen *gen, tess_stmt *st);
+
+static void spawn_emit(c99_codegen *gen, tess_expr *call) {
+    tess_stmt *worker = find_fn_decl(gen, call->as.call.args[0]->as.ident);
+    if (worker == NULL) {
+        gen->failed = true;
+        return;
+    }
+    int id = ++gen->spawn_next_id;
+    call->as.call.spawn_id = id;
+    size_t count = worker->as.fn.param_count;
+    append_fprintf(gen, "typedef struct __terra_spawn_args_%d {\n", id);
+    if (count == 0) append_str(gen, "    char _terra_pad;\n");
+    for (size_t i = 0; i < count; i++) {
+        char field[32];
+        snprintf(field, sizeof field, "a%zu", i);
+        append_str(gen, "    ");
+        append_declarator(gen, worker->as.fn.params[i].type, field);
+        append_str(gen, ";\n");
+    }
+    append_fprintf(gen, "} __terra_spawn_args_%d;\n", id);
+    append_fprintf(gen, "static void __terra_spawn_wrap_%d(void* raw) {\n", id);
+    append_fprintf(gen,
+                   "    __terra_spawn_args_%d* args = (__terra_spawn_args_%d*)raw;\n",
+                   id, id);
+    append_str(gen, "    ");
+    append_function_ident(gen, worker->as.fn.name);
+    append_str(gen, "(");
+    for (size_t i = 0; i < count; i++) {
+        if (i > 0) append_str(gen, ", ");
+        append_fprintf(gen, "args->a%zu", i);
+    }
+    append_str(gen, ");\n}\n");
+    append_fprintf(gen, "static void __terra_spawn_drop_%d(void* raw) {\n", id);
+    append_fprintf(gen,
+                   "    __terra_spawn_args_%d* args = (__terra_spawn_args_%d*)raw;\n",
+                   id, id);
+    append_str(gen, "    (void)args;\n");
+    for (size_t i = 0; i < count; i++) {
+        const char *type = worker->as.fn.params[i].type;
+        if (type == NULL) continue;
+        if (is_class_name(gen, type))
+            append_fprintf(gen, "    terra_rc_release(args->a%zu);\n", i);
+        else if (is_record_name(gen, type) && record_needs_rc(gen, type))
+            append_fprintf(gen, "    %s_rc_release(&args->a%zu);\n", type, i);
+    }
+    append_str(gen, "}\n");
+}
+
+static void spawn_walk_expr(c99_codegen *gen, tess_expr *e) {
+    if (gen->failed || e == NULL) return;
+    switch (e->kind) {
+        case TESS_EXPR_CALL:
+            if (e->as.call.callee != NULL &&
+                e->as.call.callee->kind == TESS_EXPR_IDENT &&
+                e->as.call.callee->as.ident != NULL &&
+                strcmp(e->as.call.callee->as.ident, "spawn") == 0)
+                spawn_emit(gen, e);
+            spawn_walk_expr(gen, e->as.call.callee);
+            for (size_t i = 0; i < e->as.call.arg_count; i++)
+                spawn_walk_expr(gen, e->as.call.args[i]);
+            return;
+        case TESS_EXPR_MEMBER:
+            spawn_walk_expr(gen, e->as.member.object);
+            return;
+        case TESS_EXPR_INDEX:
+            spawn_walk_expr(gen, e->as.index.object);
+            spawn_walk_expr(gen, e->as.index.index);
+            return;
+        case TESS_EXPR_ASSIGN:
+            spawn_walk_expr(gen, e->as.assign.target);
+            spawn_walk_expr(gen, e->as.assign.value);
+            return;
+        case TESS_EXPR_BINARY:
+            spawn_walk_expr(gen, e->as.binary.lhs);
+            spawn_walk_expr(gen, e->as.binary.rhs);
+            return;
+        case TESS_EXPR_UNARY:
+            spawn_walk_expr(gen, e->as.unary.operand);
+            return;
+        case TESS_EXPR_TERNARY:
+            spawn_walk_expr(gen, e->as.ternary.cond);
+            spawn_walk_expr(gen, e->as.ternary.then_expr);
+            spawn_walk_expr(gen, e->as.ternary.else_expr);
+            return;
+        case TESS_EXPR_ARRAY:
+            for (size_t i = 0; i < e->as.array.count; i++)
+                spawn_walk_expr(gen, e->as.array.items[i]);
+            return;
+        case TESS_EXPR_SLICE:
+            spawn_walk_expr(gen, e->as.slice.object);
+            spawn_walk_expr(gen, e->as.slice.start);
+            spawn_walk_expr(gen, e->as.slice.end);
+            return;
+        case TESS_EXPR_RECORD_INIT:
+            for (size_t i = 0; i < e->as.record_init.count; i++)
+                spawn_walk_expr(gen, e->as.record_init.values[i]);
+            return;
+        default:
+            return;
+    }
+}
+
+static void spawn_walk_stmt(c99_codegen *gen, tess_stmt *st) {
+    if (gen->failed || st == NULL) return;
+    switch (st->kind) {
+        case TESS_STMT_ASSIGN:
+            spawn_walk_expr(gen, st->as.assign.target);
+            spawn_walk_expr(gen, st->as.assign.value);
+            return;
+        case TESS_STMT_EXPR:
+            spawn_walk_expr(gen, st->as.expr);
+            return;
+        case TESS_STMT_IF:
+            spawn_walk_expr(gen, st->as.if_stmt.cond);
+            spawn_walk_stmt(gen, st->as.if_stmt.then_branch);
+            spawn_walk_stmt(gen, st->as.if_stmt.else_branch);
+            return;
+        case TESS_STMT_WHILE:
+            spawn_walk_expr(gen, st->as.while_stmt.cond);
+            spawn_walk_stmt(gen, st->as.while_stmt.body);
+            return;
+        case TESS_STMT_RETURN:
+            spawn_walk_expr(gen, st->as.ret);
+            return;
+        case TESS_STMT_BLOCK:
+            for (size_t i = 0; i < st->as.block.count; i++)
+                spawn_walk_stmt(gen, st->as.block.items[i]);
+            return;
+        case TESS_STMT_UNSAFE:
+            spawn_walk_stmt(gen, st->as.unsafe_body);
+            return;
+        case TESS_STMT_PARALLEL:
+            spawn_walk_stmt(gen, st->as.parallel_body);
+            return;
+        case TESS_STMT_FOR:
+            spawn_walk_stmt(gen, st->as.for_stmt.init);
+            spawn_walk_expr(gen, st->as.for_stmt.condition);
+            spawn_walk_expr(gen, st->as.for_stmt.step);
+            spawn_walk_expr(gen, st->as.for_stmt.iterable);
+            spawn_walk_stmt(gen, st->as.for_stmt.body);
+            return;
+        case TESS_STMT_FN:
+            spawn_walk_stmt(gen, st->as.fn.fn_body);
+            return;
+        case TESS_STMT_CLASS:
+            if (st->as.class_decl != NULL)
+                for (size_t i = 0; i < st->as.class_decl->method_count; i++)
+                    spawn_walk_stmt(gen, st->as.class_decl->methods[i].body);
+            return;
+        default:
+            return;
+    }
+}
+
 static void c99_codegen_generate_functions(c99_codegen *gen,
                                             tess_program *program) {
     /* Emit every prototype before any body so declaration order in the source
@@ -4938,6 +5153,10 @@ static void c99_codegen_generate_functions(c99_codegen *gen,
         append_str(gen, ");\n");
     }
     append_str(gen, "\n");
+    gen->spawn_next_id = 0;
+    for (size_t i = 0; i < program->count && !gen->failed; i++)
+        spawn_walk_stmt(gen, program->items[i]);
+    if (gen->spawn_next_id > 0) append_str(gen, "\n");
     for (size_t i = 0; i < program->count; i++) {
         tess_stmt *stmt = program->items[i];
         if (stmt && stmt->kind == TESS_STMT_FN && !stmt->as.fn.external)
@@ -5484,6 +5703,8 @@ bool c99_codegen_init(c99_codegen *gen, size_t initial_capacity) {
     gen->temp_counter = 0;
     gen->current_scope_body = NULL;
     gen->threaded = false;
+    gen->uses_spawn = false;
+    gen->spawn_next_id = 0;
 
     return true;
 }
@@ -5665,17 +5886,26 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    }\n"
         "    terra_arena_head = NULL;\n"
         "}\n"
+        "#if TERRA_ATOMIC_RC\n"
+        "static int terra_arena_lock_state = 0;\n"
+        "static void terra_arena_lock(void){ while(__atomic_exchange_n(&terra_arena_lock_state, 1, __ATOMIC_ACQUIRE)){ } }\n"
+        "static void terra_arena_unlock(void){ __atomic_store_n(&terra_arena_lock_state, 0, __ATOMIC_RELEASE); }\n"
+        "#else\n"
+        "#define terra_arena_lock() ((void)0)\n"
+        "#define terra_arena_unlock() ((void)0)\n"
+        "#endif\n"
         "TERRA_MAYBE_UNUSED static void* terra_alloc(size_t bytes){\n"
         "    const size_t alignment = sizeof(TerraAlign);\n"
         "    if(bytes == 0) bytes = 1;\n"
         "    if(bytes > SIZE_MAX - (alignment - 1)) return NULL;\n"
         "    size_t need = (bytes + alignment - 1) / alignment * alignment;\n"
+        "    terra_arena_lock();\n"
         "    TerraArenaChunk *chunk = terra_arena_head;\n"
         "    if(chunk == NULL || chunk->cap - chunk->used < need){\n"
         "        size_t cap = 65536;\n"
         "        if(cap < need) cap = need;\n"
         "        chunk = (TerraArenaChunk*)malloc(sizeof(TerraArenaChunk) + cap);\n"
-        "        if(chunk == NULL) return NULL;\n"
+        "        if(chunk == NULL){ terra_arena_unlock(); return NULL; }\n"
         "        chunk->next = terra_arena_head;\n"
         "        chunk->used = 0;\n"
         "        chunk->cap = cap;\n"
@@ -5683,6 +5913,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    }\n"
         "    void* result = (unsigned char*)(chunk + 1) + chunk->used;\n"
         "    chunk->used += need;\n"
+        "    terra_arena_unlock();\n"
         "    memset(result, 0, bytes);\n"
         "    return result;\n"
         "}\n"
@@ -5690,6 +5921,38 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    if(size != 0 && count > SIZE_MAX / size) return NULL;\n"
         "    return terra_alloc(count * size);\n"
         "}\n\n");
+    if (gen->uses_spawn) {
+        append_str(gen,
+            "#include <pthread.h>\n"
+            "typedef struct TerraThread {\n"
+            "    pthread_t id;\n"
+            "    void* args;\n"
+            "    void (*run)(void*);\n"
+            "    void (*drop)(void*);\n"
+            "} TerraThread;\n"
+            "static void* terra_thread_main(void* raw){\n"
+            "    TerraThread* t = (TerraThread*)raw;\n"
+            "    t->run(t->args);\n"
+            "    if(t->drop != NULL) t->drop(t->args);\n"
+            "    return NULL;\n"
+            "}\n"
+            "TERRA_MAYBE_UNUSED static void* terra_spawn(void (*run)(void*), void (*drop)(void*), void* args, size_t size){\n"
+            "    TerraThread* t = (TerraThread*)terra_alloc(sizeof *t);\n"
+            "    if(t == NULL) return NULL;\n"
+            "    t->run = run;\n"
+            "    t->drop = drop;\n"
+            "    t->args = terra_alloc(size == 0 ? 1 : size);\n"
+            "    if(t->args == NULL) return NULL;\n"
+            "    if(size != 0) memcpy(t->args, args, size);\n"
+            "    if(pthread_create(&t->id, NULL, terra_thread_main, t) != 0) return NULL;\n"
+            "    return t;\n"
+            "}\n"
+            "TERRA_MAYBE_UNUSED static void terra_join(void* handle){\n"
+            "    if(handle == NULL) return;\n"
+            "    pthread_join(((TerraThread*)handle)->id, NULL);\n"
+            "}\n");
+    }
+    append_str(gen, "\n");
     append_str(gen,
         "static TerraRCHeader* terra_rc_header(void* obj){\n"
         "    return (TerraRCHeader*)((unsigned char*)obj - TERRA_RC_OFFSET);\n"
@@ -5896,7 +6159,12 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
      * Every generated Terra function enters and leaves this counter. */
     append_str(gen,
         "#define TERRA_MAX_STACK_DEPTH 1024\n"
-        "static size_t terra_stack_depth = 0;\n"
+        "#if defined(_MSC_VER)\n"
+        "#define TERRA_THREAD_LOCAL __declspec(thread)\n"
+        "#else\n"
+        "#define TERRA_THREAD_LOCAL __thread\n"
+        "#endif\n"
+        "TERRA_THREAD_LOCAL static size_t terra_stack_depth = 0;\n"
         "TERRA_MAYBE_UNUSED static void terra_enter(void){\n"
         "    if(++terra_stack_depth > TERRA_MAX_STACK_DEPTH) terra_panic(\"call stack depth exceeded\");\n"
         "}\n"
@@ -6412,6 +6680,7 @@ static bool prepend_runtime_block(c99_codegen *gen) {
     rt.freestanding = gen->freestanding;
     rt.safe = gen->safe;
     rt.threaded = gen->threaded;
+    rt.uses_spawn = gen->uses_spawn;
     if (rt.freestanding) {
         bool has_class = false;
         for (size_t i = 0; i < gen->program->count; i++)

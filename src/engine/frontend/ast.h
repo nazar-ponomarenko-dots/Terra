@@ -217,6 +217,7 @@ struct tess_expr {
             tess_expr *callee;
             tess_expr **args;
             size_t arg_count;
+            int spawn_id; /* assigned by codegen for `spawn(...)`, else 0 */
         } call;
         struct {
             tess_expr *target;

@@ -168,9 +168,12 @@ static bool compile_generated_program(const char *code, const char *output,
      * pragma is skipped by its `#ifdef _OPENMP` guard and code stays serial. */
     bool needs_openmp = !freestanding && code != NULL &&
                         strstr(code, "#pragma omp") != NULL;
+    bool needs_pthread = !freestanding && code != NULL &&
+                         strstr(code, "terra_spawn(") != NULL;
     size_t extra_options = (target_triple != NULL ? 2u : 0u) +
                            (freestanding ? 3u : 0u) + hardening_count +
-                           (needs_openmp ? 1u : 0u);
+                           (needs_openmp ? 1u : 0u) +
+                           (needs_pthread ? 1u : 0u);
     size_t cflag_count = 0;
     if (cflags != NULL) {
         const char *q = cflags;
@@ -228,6 +231,7 @@ static bool compile_generated_program(const char *code, const char *output,
             args[n++] = (char *)hardening_flags[i];
     }
     if (needs_openmp) args[n++] = "-fopenmp";
+    if (needs_pthread) args[n++] = "-pthread";
     if (freestanding) {
         args[n++] = "-c";
         args[n++] = "-ffreestanding";

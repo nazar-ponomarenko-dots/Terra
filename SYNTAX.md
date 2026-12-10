@@ -391,6 +391,32 @@ if (counter.compare_exchange(expected, 10)) {
 - Combined with `parallel for`, this is the supported way to share a counter
   between threads (see [CONCURRENCY.md](CONCURRENCY.md)).
 
+Threads are started from a named top-level function:
+
+```t
+fn worker(c: Counter, times: int) {
+    for i in 0..times {
+        c.value.fetch_add(1);
+    }
+}
+
+fn main() {
+    let c = Counter.new;
+    c.value.store(0);
+    let t1 = spawn(worker, c, 500);
+    let t2 = spawn(worker, c, 500);
+    wait(t1);
+    wait(t2);
+    put(c.value.load());
+}
+```
+
+- `spawn(fn, args...)` runs `fn(args...)` on a new thread and returns a handle.
+- `wait(handle)` joins it.
+- Arguments are borrowed: a class argument is retained for the thread and released after the worker returns, so the caller keeps its own reference.
+- There are no closures yet: the worker must be a top-level function, and its return value is discarded.
+- `--compile` links with `-pthread` automatically when threads are used.
+
 Memory helpers for reference-counted objects:
 
 ```t

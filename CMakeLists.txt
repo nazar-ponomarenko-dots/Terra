@@ -158,7 +158,8 @@ if(BUILD_TESTING)
                     concurrency/atomic_counter
                     concurrency/parallel_reduction
                     concurrency/shared_object
-                    concurrency/parallel_sections)
+                    concurrency/parallel_sections
+                    concurrency/spawn_join)
         unset(example_expect_len)
         set(example_cflags "")
         if(example STREQUAL "concurrency/parallel_for")
@@ -174,6 +175,8 @@ if(BUILD_TESTING)
             set(example_cflags "${OpenMP_C_FLAGS}")
         elseif(example STREQUAL "concurrency/parallel_sections" AND OpenMP_C_FOUND)
             set(example_cflags "${OpenMP_C_FLAGS}")
+        elseif(example STREQUAL "concurrency/spawn_join")
+            set(example_cflags "-pthread")
         endif()
         if(example STREQUAL "types/class")
             set(example_expect "world")
@@ -248,6 +251,8 @@ if(BUILD_TESTING)
             set(example_expect "1")
         elseif(example STREQUAL "concurrency/parallel_sections")
             set(example_expect "60")
+        elseif(example STREQUAL "concurrency/spawn_join")
+            set(example_expect "1000")
         else()
             set(example_expect "Product")
         endif()
@@ -380,6 +385,23 @@ if(BUILD_TESTING)
             -DSOURCE=${CMAKE_SOURCE_DIR}/examples/types/class.t
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake
     )
+
+    # ThreadSanitizer checks the spawn/join runtime.
+    if(NOT MSVC AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+        add_test(NAME e2e_concurrency_spawn_join_tsan
+            COMMAND ${CMAKE_COMMAND}
+                -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                -DCOMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/examples/concurrency/spawn_join.t
+                -DEXPECT=1000
+                "-DCFLAGS=-fsanitize=thread -pthread"
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_concurrency_spawn_join_tsan
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+        )
+        set_tests_properties(e2e_concurrency_spawn_join_tsan PROPERTIES
+            ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1"
+            LABELS integration)
+    endif()
 
     # ThreadSanitizer checks the reference-counting runtime under threads.
     if(NOT MSVC AND NOT APPLE AND OpenMP_C_FOUND AND

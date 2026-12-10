@@ -130,7 +130,11 @@ and inline assembly.
 1. [x] `atomic[T]` type and operations, seq-cst only: `load`, `store`,
    `exchange`, `fetch_add`, `fetch_sub` and `compare_exchange` (the expected
    value is an lvalue, updated on failure) lower to `__atomic_*` builtins.
-2. [ ] `spawn`/`join` with a pthread-based runtime and move-only captures.
+2. [x] `spawn(fn, args...)` / `wait(handle)` with a pthread-based runtime.
+   Arguments are borrowed (class values are retained for the thread and
+   released by the generated drop function). [ ] Move-only captures and
+   closures: the language has no closures yet, so workers are top-level
+   functions and their return values are discarded.
 3. [ ] Channels.
 4. [x] Atomics-aware reference counting: programs that use `parallel for`
    emit atomic RC counters (CAS-based retain, fetch-sub release) and a
