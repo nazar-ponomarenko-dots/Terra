@@ -187,7 +187,8 @@ if(BUILD_TESTING)
         # A couple of allocation-heavy examples also run under ASan/LSan, so a
         # leak in the generated runtime fails the suite instead of hiding.
         if(NOT MSVC AND NOT APPLE AND
-           (example STREQUAL "class" OR example STREQUAL "string_methods"))
+           (example STREQUAL "class" OR example STREQUAL "string_methods" OR
+            example STREQUAL "arc" OR example STREQUAL "arc_cycles"))
             add_test(
                 NAME e2e_${test_name}_leakcheck
                 COMMAND ${CMAKE_COMMAND}
@@ -195,7 +196,7 @@ if(BUILD_TESTING)
                     -DCOMPILER=${CMAKE_C_COMPILER}
                     -DSOURCE=${example_source}
                     -DEXPECT=${example_expect}
-                    "-DCFLAGS=-fsanitize=address,leak -g"
+                    "-DCFLAGS=-fsanitize=address,undefined,leak -fno-sanitize-recover=all -g"
                     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_leakcheck
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
             )
