@@ -609,6 +609,50 @@ static void test_stack_allocation_codegen(void) {
     }
 }
 
+static void test_record_layout_assertions(void) {
+    const char *src =
+        "struct P { x: i32; y: int; }\n"
+        "let p = P { x: 1, y: 2 };\n"
+        "put(p.y);\n";
+    tess_program *program = parse("layout.t", src);
+    check(program != NULL, "record-layout program parses");
+    if (program != NULL) {
+        check(tess_sema_check(program, src, strlen(src), "layout.t"),
+              "record-layout program passes sema");
+        char *code = c99_codegen_generate(program);
+        check(code != NULL, "record-layout program generates");
+        if (code != NULL) {
+            check(strstr(code, "struct terra_layout_probe_") != NULL,
+                  "record layout emits an alignment probe");
+            check(strstr(code, "terra_align_") != NULL,
+                  "record layout asserts field alignment");
+            check(strstr(code, "terra_order_") != NULL,
+                  "record layout asserts field order and non-overlap");
+            free(code);
+        }
+        tess_program_free(program);
+    }
+
+    const char *usrc =
+        "union Register { bits: u32; bytes: array[u8, 4]; }\n"
+        "let r = Register { bits: 1 };\n"
+        "put(r.bits);\n";
+    program = parse("unionlayout.t", usrc);
+    check(program != NULL, "union-layout program parses");
+    if (program != NULL) {
+        check(tess_sema_check(program, usrc, strlen(usrc), "unionlayout.t"),
+              "union-layout program passes sema");
+        char *code = c99_codegen_generate(program);
+        check(code != NULL, "union-layout program generates");
+        if (code != NULL) {
+            check(strstr(code, "terra_union_layout_") != NULL,
+                  "union layout asserts members start at offset zero");
+            free(code);
+        }
+        tess_program_free(program);
+    }
+}
+
 int main(void) {
     test_basic_generation();
     test_put_string_variable();
@@ -631,6 +675,7 @@ int main(void) {
     test_safe_negation_codegen();
     test_reference_counting_codegen();
     test_stack_allocation_codegen();
+    test_record_layout_assertions();
 
     if (failures != 0) {
         fprintf(stderr, "%d codegen test(s) failed\n", failures);

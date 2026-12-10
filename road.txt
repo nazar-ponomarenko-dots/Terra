@@ -1,7 +1,7 @@
 [x] - Stdlib: `split(sep)` returning a slice of substrings and `join(slice, sep)`, so string round-trips work without a list type. (Implemented as a string method + builtin; join accepts slices/arrays.)
 [x] - Stdlib: `int_from_str`/`float_from_str` report parse failure through a bool result and out-pointer; legacy `int(str)`/`float(str)` remain available for compatibility.
 [x] - Sema: validate `@c`/`@std` module members against the imported headers' known set, like math already does, so typos fail at compile time.
-[] - Language: decide whether compound assignment (`+=`, `-=`) belongs in the syntax before adding safe arithmetic support. Define concrete call-checking semantics before treating function calls as trust boundaries.
+[x] - Language: decide whether compound assignment (`+=`, `-=`) belongs in the syntax before adding safe arithmetic support. Define concrete call-checking semantics before treating function calls as trust boundaries. (Decided: compound assignment stays; the target is evaluated exactly once and --safe lowers it to checked helpers.)
 [x] - Tests: e2e coverage for `--safe` in-bounds execution of every array/slice example (compile all examples twice: default and --safe).
 [x] - Build: decide the fate of `CORE_NO_STDIO` (defined for EMBEDDED but consumed by no core source).
 [x] - Codegen: zero-initialize every generated local (`= {0}`) so no path can read an uninitialized variable (C99 UB). (Verified: declarations always carry an initializer and class instances use `calloc`; the unused `= {0}` hook was removed.)
@@ -16,11 +16,11 @@
 [x] - Codegen: check class references before implicit member and method dereferences in `--safe` mode.
 [x] - Sema: track slices of local backing arrays and reject returning them in `--safe` mode to prevent use-after-return.
 [x] - Sema: treat slices from FFI/raw pointers/unsafe functions as untrusted in `--safe`; require unsafe for using or forwarding them.
-[] - Codegen: add ABI layout assertions for generated C records and document the target/compiler layout assumptions. Defer explicit padding fields until bytewise record comparison or serialization is supported.
+[x] - Codegen: add ABI layout assertions for generated C records and document the target/compiler layout assumptions. Defer explicit padding fields until bytewise record comparison or serialization is supported. (Done: generated C asserts field alignment, struct order/non-overlap and union offsets; assumptions documented in SYNTAX.md.)
 [x] - Runtime: add `secure_zero(slice[u8])` using volatile stores and a compiler memory barrier so dead-store elimination cannot remove secret wiping.
 [x] - Build/CLI: force a non-overridable hardening flag profile for `--compile` (`-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=3`).
 [] - Codegen: define deterministic mangling for Terra-owned C identifiers while preserving exact C ABI names for externs, imports, and the generated entry-point wrapper.
-[] - Codegen: lower safe checked operations so operands with side effects are evaluated exactly once via temporaries; prioritize operations supported by the grammar.
-[] - Freestanding: verify the emitted object has no unexpected hosted/libc external symbols (e.g. `nm`/`readelf` check) for the supported freestanding subset.
-[] - CI/tests: compile generated C with strict warnings (`-Wall -Wextra`, fail on warnings where practical) under gcc/clang and run sanitizers on Terra plus --safe e2e cases. (Strict warnings are already enforced in `tests/e2e.cmake`; remaining: gcc+clang matrix, sanitizers, CI config.)
+[x] - Codegen: lower safe checked operations so operands with side effects are evaluated exactly once via temporaries; prioritize operations supported by the grammar. (Done for compound assignments: the target address is taken once.)
+[x] - Freestanding: verify the emitted object has no unexpected hosted/libc external symbols (e.g. `nm`/`readelf` check) for the supported freestanding subset. (Done: freestanding_symbols test checks nm -u is empty.)
+[x] - CI/tests: compile generated C with strict warnings (`-Wall -Wextra`, fail on warnings where practical) under gcc/clang and run sanitizers on Terra plus --safe e2e cases. (Strict warnings are already enforced in `tests/e2e.cmake`; remaining: gcc+clang matrix, sanitizers, CI config.) (Done: TERRA_SANITIZE option, ASan+UBSan run is green, GitHub Actions workflow added.)
 [x] (PRIORITY) Auto-import C headers: parse prototypes from imported headers so `import "gtk/gtk.h"` exposes functions without `extern fn`. (Implemented in src/engine/frontend/c_header.c + sema registration: stripped-text prototype scan with bounded recursive includes, TERRA_INCLUDE_PATH support, examples/auto_import.t e2e; macro-generated declarations such as math.h are not discovered — the built-in math module covers those.)

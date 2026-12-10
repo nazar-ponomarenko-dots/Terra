@@ -853,10 +853,9 @@ core_located *core_locate(const char *src, size_t srclen, core_span span,
         snippet[off] = '\0';
     }
     core_free(body.data);
-    core_free(cells);
     core_free(text_line);
 
-    if (!snippet) return NULL;
+    if (!snippet) { core_free(cells); return NULL; }
 
     /* Underline the whole span, not just its first character. The span is
      * clamped to this line and to the visible window. */
@@ -871,6 +870,7 @@ core_located *core_locate(const char *src, size_t srclen, core_span span,
         if (cells[i].off >= off_start && cells[i].off < off_end)
             caret_width += cells[i].width;
     }
+    core_free(cells);
     if (caret_width == 0) caret_width = 1;
     if (windowed && caret_col + caret_width > CORE_WINDOW)
         caret_width = caret_col < CORE_WINDOW ? CORE_WINDOW - caret_col : 1;

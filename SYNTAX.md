@@ -261,6 +261,14 @@ a[start:end]        // slice
 x += 1;  x -= 1;  x *= 2;  x /= 2;  x %= 2;   // compound assignment
 ```
 
+Compound assignment is part of the syntax. Semantics: the target is
+evaluated **exactly once**, even when it is an index or member expression with
+side effects (`a[next()] += 1` calls `next()` once). In `--safe` the operation
+lowers to the checked arithmetic helpers, so overflow and division by zero
+panic; `+=` on strings concatenates. In a `for` step (`for (...; ...; i += 1)`)
+it is desugared to `i = i + 1`; keep side-effecting targets out of that
+position.
+
 ### Ternary and if-expression
 
 Both forms are supported:
@@ -360,6 +368,29 @@ union Register {
     bytes: u8[4];
 }
 ```
+
+### C ABI layout assumptions
+
+The compiler never computes record layout itself: it defers to the target C
+compiler and assumes the ordinary C ABI rules:
+
+- fields are laid out in declaration order, each naturally aligned, with no
+  overlap inside a struct;
+- a struct may have tail padding, so `sizeof(record)` can exceed the end of its
+  last field;
+- every member of a union starts at offset 0 and the union's size is the
+  largest member (rounded up to the union's alignment);
+- `volatile` fields keep their qualifier and their place in the layout.
+
+Because these are assumptions about someone else's compiler, generated C now
+carries compile-time assertions for every record: each field's offset must be
+a multiple of its natural alignment, struct fields must not overlap and must
+keep declaration order, and union members must sit at offset 0. A target that
+breaks them fails to compile instead of silently disagreeing with Terra.
+
+Terra does not add packing attributes, and explicit padding fields are not
+generated: padding bytes are only a concern for bytewise comparison or
+serialization, which the language does not support yet.
 
 ## Modules, imports and C interop
 

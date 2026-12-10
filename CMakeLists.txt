@@ -16,6 +16,14 @@ endif()
 option(TERRA_NATIVE_OPT
        "Use -march=native and link-time optimization (host-specific, opt-in)"
        OFF)
+option(TERRA_SANITIZE
+       "Build the compiler and tests with AddressSanitizer and UBSan"
+       OFF)
+if(TERRA_SANITIZE AND NOT MSVC)
+    add_compile_options(-fsanitize=address,undefined
+                        -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=address,undefined)
+endif()
 if(TERRA_NATIVE_OPT AND NOT MSVC AND NOT APPLE)
     add_compile_options(-O3 -march=native -flto -funroll-loops
                         -fomit-frame-pointer -DNDEBUG)
@@ -98,7 +106,7 @@ if(BUILD_TESTING)
                     math_demo test_example.tes system_features record_abi
                     multidim_array string_nul string_methods math_builtins
                     bitops edge_regressions auto_import syntax_tour nn_xor arc
-                    arc_cycles arc_records arc_stack)
+                    arc_cycles arc_records arc_stack compound_once)
         unset(example_expect_len)
         if(example STREQUAL "class")
             set(example_expect "world")
@@ -143,6 +151,8 @@ if(BUILD_TESTING)
             set(example_expect "record rc ok")
         elseif(example STREQUAL "arc_stack")
             set(example_expect "stack ok")
+        elseif(example STREQUAL "compound_once")
+            set(example_expect "151")
         else()
             set(example_expect "Product")
         endif()
@@ -243,6 +253,19 @@ if(BUILD_TESTING)
             -DSOURCE=${CMAKE_SOURCE_DIR}/examples/class.t
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake
     )
+
+    # Freestanding objects must not pull in the hosted C runtime.
+    find_program(TERRA_NM nm)
+    if(UNIX AND TERRA_NM)
+        add_test(NAME freestanding_symbols
+            COMMAND ${CMAKE_COMMAND}
+                -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                -DCOMPILER=${CMAKE_C_COMPILER}
+                -DNM=${TERRA_NM}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/freestanding_symbols
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/freestanding.cmake
+        )
+    endif()
 
     # --safe mode: out-of-range indexing must panic at run time.
     add_test(NAME e2e_safe_panic

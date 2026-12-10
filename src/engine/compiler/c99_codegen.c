@@ -1702,6 +1702,8 @@ static void c99_codegen_generate_class_deinits(c99_codegen *gen,
                                                tess_program *program);
 static void c99_codegen_generate_record_rc(c99_codegen *gen,
                                            tess_program *program);
+static void c99_codegen_generate_record_layout_asserts(c99_codegen *gen,
+                                                       tess_program *program);
 /**
  * @brief Check if an expression is a float literal or has float type
  */
@@ -3382,6 +3384,55 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         target_type = expr_element_type(gen,
                                                         target->as.index.object);
                     }
+                    /* `a[i()] += v` must evaluate the target once. Take its
+                     * address into a temporary, read the old value through
+                     * it, and store the checked result back through it. */
+                    if (target->kind == TESS_EXPR_MEMBER ||
+                        target->kind == TESS_EXPR_INDEX) {
+                        unsigned long id = gen->temp_counter++;
+                        const char *slot_type = target_type != NULL
+                            ? tess_type_to_c(target_type)
+                            : expr_type_name(gen, target);
+                        if (slot_type == NULL || strcmp(slot_type, "void") == 0)
+                            slot_type = "int64_t";
+                        char old_name[64];
+                        snprintf(old_name, sizeof old_name,
+                                 "__terra_old_%lu", id);
+                        append_str(gen, "{\n");
+                        gen->indent_level++;
+                        append_indent(gen);
+                        append_fprintf(gen, "%s* __terra_slot_%lu = &(",
+                                       slot_type, id);
+                        c99_codegen_expr(gen, target);
+                        append_str(gen, ");\n");
+                        append_indent(gen);
+                        append_fprintf(gen,
+                                       "%s %s = *__terra_slot_%lu;\n",
+                                       slot_type, old_name, id);
+                        record_var_class(gen, old_name,
+                                         target_type != NULL ? target_type
+                                                             : slot_type);
+                        append_indent(gen);
+                        append_fprintf(gen, "*__terra_slot_%lu = ", id);
+                        tess_expr bin = {0};
+                        tess_expr old_ref = {0};
+                        old_ref.kind = TESS_EXPR_IDENT;
+                        old_ref.as.ident = old_name;
+                        bin.kind = TESS_EXPR_BINARY;
+                        bin.start = target->start;
+                        bin.end = stmt->as.assign.value->end;
+                        bin.as.binary.op =
+                            (tess_binary_op)stmt->as.assign.compound_op;
+                        bin.as.binary.lhs = &old_ref;
+                        bin.as.binary.rhs = stmt->as.assign.value;
+                        c99_codegen_assignment_value(gen, target_type, &bin);
+                        append_str(gen, ";\n");
+                        forget_var_class(gen, old_name);
+                        gen->indent_level--;
+                        append_indent(gen);
+                        append_str(gen, "}\n");
+                        break;
+                    }
                     c99_codegen_expr(gen, target);
                     append_str(gen, " = ");
                     tess_expr bin = {0};
@@ -4383,7 +4434,8 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
             else if (is_unsigned_integer_type_name(param->type))
                 record_var_class(gen, param->name, param->type);
         }
-        if (is_record_name(gen, param->type))
+        if (is_record_name(gen, param->type) ||
+            is_class_name(gen, param->type))
             record_var_class(gen, param->name, param->type);
         if (strcmp(param->type, "slice") == 0 ||
             strcmp(param->type, "terra_slice") == 0 ||
@@ -4476,7 +4528,8 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
                 record_var_class(gen, fn->as.fn.params[i].name,
                                  fn->as.fn.params[i].type);
         }
-        if (is_record_name(gen, fn->as.fn.params[i].type))
+        if (is_record_name(gen, fn->as.fn.params[i].type) ||
+            is_class_name(gen, fn->as.fn.params[i].type))
             record_var_class(gen, fn->as.fn.params[i].name,
                              fn->as.fn.params[i].type);
         if (fn->as.fn.params[i].type &&
@@ -4534,6 +4587,55 @@ static void c99_codegen_generate_functions(c99_codegen *gen,
         if (stmt && stmt->kind == TESS_STMT_FN && !stmt->as.fn.external)
             c99_codegen_generate_function(gen, stmt);
     }
+}
+
+/* Compile-time checks for the C ABI layout assumptions the compiler makes
+ * about records: fields keep declaration order, each field is naturally
+ * aligned, struct fields do not overlap, and every union member starts at
+ * offset 0. Uses the C99 negative-array-size trick (no _Static_assert yet). */
+static void c99_codegen_generate_record_layout_asserts(c99_codegen *gen,
+                                                       tess_program *program) {
+    if (!gen || !program) return;
+    bool any = false;
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *stmt = program->items[i];
+        if (!stmt || stmt->kind != TESS_STMT_RECORD || !stmt->as.record_decl)
+            continue;
+        tess_record *record = stmt->as.record_decl;
+        if (record->field_count == 0) continue;
+        if (!any) append_str(gen, "/* C ABI layout assumptions */\n");
+        any = true;
+        for (size_t j = 0; j < record->field_count; j++) {
+            tess_field *field = &record->fields[j];
+            char probe[96];
+            snprintf(probe, sizeof probe, "_terra_probe_%zu_%zu", i, j);
+            if (record->is_union) {
+                append_fprintf(gen,
+                    "typedef char terra_union_layout_%zu_%zu[offsetof(%s, %s) == 0 ? 1 : -1];\n",
+                    i, j, record->name, field->name);
+            }
+            /* A named probe struct: GCC warns about a struct definition
+             * written directly inside offsetof(). The pad member name is
+             * unique so it cannot clash with the field being probed. */
+            append_fprintf(gen,
+                           "struct terra_layout_probe_%zu_%zu { char _terra_pad_%zu_%zu; ",
+                           i, j, i, j);
+            append_declarator(gen, field->type, probe);
+            append_str(gen, "; };\n");
+            append_str(gen, "typedef char terra_align_");
+            append_fprintf(gen,
+                           "%zu_%zu[offsetof(%s, %s) %% offsetof(struct terra_layout_probe_%zu_%zu, %s) == 0 ? 1 : -1];\n",
+                           i, j, record->name, field->name, i, j, probe);
+            if (!record->is_union && j > 0) {
+                tess_field *prev = &record->fields[j - 1];
+                append_fprintf(gen,
+                    "typedef char terra_order_%zu_%zu[offsetof(%s, %s) >= offsetof(%s, %s) + sizeof(((%s*)0)->%s) ? 1 : -1];\n",
+                    i, j, record->name, field->name,
+                    record->name, prev->name, record->name, prev->name);
+            }
+        }
+    }
+    if (any) append_str(gen, "\n");
 }
 
 /* Retain/release/traverse helpers for records that contain class references.
@@ -4742,6 +4844,7 @@ static void c99_codegen_generate_classes(c99_codegen *gen, tess_program *program
         append_str(gen, "};\n\n");
     }
 
+    c99_codegen_generate_record_layout_asserts(gen, program);
     c99_codegen_generate_record_rc(gen, program);
 
     /* Method prototypes are needed before init helpers and method bodies. */
