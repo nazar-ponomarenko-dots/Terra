@@ -1885,9 +1885,8 @@ static const char *task_type_of_expr(tess_sema *s, tess_expr *e) {
         e->as.call.callee->kind == TESS_EXPR_IDENT) {
         tess_fn_entry *fn = fn_table_find(&s->fns, NULL,
                                           e->as.call.callee->as.ident);
-        if (fn != NULL && fn->is_async && fn->ret_type != NULL &&
-            strcmp(fn->ret_type, "null") != 0)
-            return fn->ret_type;
+        if (fn != NULL && fn->is_async)
+            return fn->ret_type != NULL ? fn->ret_type : "null";
     }
     return NULL;
 }
@@ -2790,6 +2789,14 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                 return false;
             }
             if (!check_expr(s, e->as.unary.operand)) return false;
+            if (e->as.unary.op == TESS_UN_AWAIT) {
+                if (task_type_of_expr(s, e->as.unary.operand) == NULL) {
+                    report(s, e->start, e->end,
+                           "`await` requires a task; assign the result of an async call first");
+                    return false;
+                }
+                return true;
+            }
             if (s->safe_mode && e->as.unary.op == TESS_UN_DEREFERENCE &&
                 s->unsafe_depth == 0) {
                 report(s, e->start, e->end,

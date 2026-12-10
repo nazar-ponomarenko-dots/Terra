@@ -548,6 +548,19 @@ static void test_atomic_builtins(void) {
           "a reduction on an undeclared variable is rejected");
 }
 
+static void test_async(void) {
+    check(sema_ok("async fn work() -> int { return 1; }\n"
+                  "fn main() { let t = work(); let v = await t; put(v); }\n"),
+          "async call and await are accepted");
+    check(sema_ok("async fn nothing() { put(1); }\n"
+                  "fn main() { await nothing(); }\n"),
+          "a void task is awaited as a statement");
+    check(sema_err("fn main() { let x = 1; put(await x); }\n"),
+          "await on a non-task is rejected");
+    check(sema_err("fn main() { await 1; }\n"),
+          "await on a literal is rejected");
+}
+
 int main(void) {
     test_hello();
     test_assign_then_use();
@@ -584,6 +597,7 @@ int main(void) {
     test_warnings();
     test_future_dialect();
     test_atomic_builtins();
+    test_async();
 
     if (failures != 0) {
         fprintf(stderr, "%d sema test(s) failed\n", failures);

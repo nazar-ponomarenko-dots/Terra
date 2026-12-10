@@ -428,6 +428,7 @@ static bool expr_is_builtin_call(tess_expr *e, const char *name) {
            strcmp(e->as.call.callee->as.ident, name) == 0;
 }
 static const char *construction_class(c99_codegen *gen, tess_expr *value);
+static const char *await_element_type(c99_codegen *gen, tess_expr *e);
 static bool is_class_name(c99_codegen *gen, const char *name);
 static const char *fn_ret_type_name(c99_codegen *gen, const char *name);
 static const char *method_ret_type_name(c99_codegen *gen, tess_expr *obj_expr,
@@ -435,6 +436,11 @@ static const char *method_ret_type_name(c99_codegen *gen, tess_expr *obj_expr,
 static bool expr_produces_owned(c99_codegen *gen, tess_expr *value) {
     if (value == NULL) return false;
     if (construction_class(gen, value) != NULL) return true;
+    if (value->kind == TESS_EXPR_UNARY && value->as.unary.op == TESS_UN_AWAIT) {
+        /* The task result is an owned reference already. */
+        const char *element = await_element_type(gen, value->as.unary.operand);
+        return element != NULL && is_class_name(gen, element);
+    }
     if (value->kind != TESS_EXPR_CALL) return false;
     tess_expr *callee = value->as.call.callee;
     const char *ret = NULL;
@@ -6307,7 +6313,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    return t;\n"
             "}\n"
             "TERRA_MAYBE_UNUSED static void* terra_task_wait(void* handle){\n"
-            "    if(handle == NULL) return NULL;\n"
+            "    if(handle == NULL) terra_panic(\"await on a task that was never started\");\n"
             "    TerraTask* t = (TerraTask*)handle;\n"
             "    if(t->magic != TERRA_TASK_MAGIC) terra_panic(\"await on a non-task value\");\n"
             "    if(t->waited) terra_panic(\"task awaited twice\");\n"
