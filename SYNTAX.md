@@ -135,6 +135,7 @@ i8  i16  i32  i64
 u8  u16  u32  u64
 c_int  c_uint  c_long  c_ulong  // C ABI widths, plus their friends
 slice[i32]     // slice: pointer + length
+atomic[i32]    // atomic integer cell (sequential consistency)
 array[i32, 3]  // fixed-size array (normalized to i32[3] internally)
 *i32           // pointer to i32
 volatile i32   // volatile-qualified value
@@ -343,6 +344,27 @@ assert(cond);
 `put` accepts any number of arguments and prints them in order. The checked
 parsers `int_from_str`/`float_from_str` remain available when failure must be
 reported instead of panicking.
+
+Atomic values use sequentially consistent operations:
+
+```t
+let counter: atomic[int];
+
+counter.store(0);         // seq_cst store
+counter.fetch_add(1);     // seq_cst read-modify-write; returns the old value
+put(counter.load());      // seq_cst load
+put(counter.exchange(5));  // swap; returns the old value
+counter.fetch_sub(1);
+```
+
+- `atomic[T]` is an integer (or boolean) cell lowered to the GCC/Clang
+  `__atomic_*` builtins.
+- Supported methods: `load()`, `store(v)`, `exchange(v)`, `fetch_add(v)`,
+  `fetch_sub(v)`. Compare-and-swap is not exposed yet.
+- There is no direct synchronized access to the cell except through these
+  methods; treat `atomic[T]` as opaque.
+- Combined with `parallel for`, this is the supported way to share a counter
+  between threads (see [CONCURRENCY.md](CONCURRENCY.md)).
 
 Memory helpers for reference-counted objects:
 

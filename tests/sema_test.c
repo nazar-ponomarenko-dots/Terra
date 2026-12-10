@@ -525,6 +525,19 @@ static void test_future_dialect(void) {
           ".tf accepts a top-level function without `fn`");
 }
 
+static void test_atomic_builtins(void) {
+    check(sema_ok("fn main() { let c: atomic[int]; c.store(1); put(c.load()); }\n"),
+          "atomic operations are accepted");
+    check(sema_ok("fn main() { let c: atomic[int]; c.fetch_add(2); c.fetch_sub(1); put(c.exchange(3)); }\n"),
+          "atomic fetch/exchange are accepted");
+    check(sema_err("fn main() { let c: atomic[int]; c.nope(); }\n"),
+          "an unknown atomic method is rejected");
+    check(sema_err("fn main() { let c: atomic[int]; c.store(); }\n"),
+          "atomic arity is checked");
+    check(sema_err("fn main() { let c: atomic[int]; c.load(1); }\n"),
+          "atomic load takes no argument");
+}
+
 int main(void) {
     test_hello();
     test_assign_then_use();
@@ -560,6 +573,7 @@ int main(void) {
     test_verify_analysis();
     test_warnings();
     test_future_dialect();
+    test_atomic_builtins();
 
     if (failures != 0) {
         fprintf(stderr, "%d sema test(s) failed\n", failures);

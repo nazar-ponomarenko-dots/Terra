@@ -35,6 +35,7 @@ typedef struct {
     const char *name;   /* NULL -> empty slot                         */
     const char *record_name;
     const char *array_type;
+    const char *atomic_type; /* declared atomic[T] type, if any */
     bool is_parameter;
     bool is_const;
     bool used;           /* read at least once, for the unused-variable lint */
@@ -1410,6 +1411,7 @@ static tess_type type_from_name(tess_sema *s, const char *name,
     if (out_cls != NULL) *out_cls = NULL;
     if (name == NULL) return TYPE_INT; /* legacy default for untyped params */
     if (strncmp(name, "volatile ", 9) == 0) name += 9;
+    if (strncmp(name, "atomic[", 7) == 0) return TYPE_INT;
     if (strchr(name, '*') != NULL) return TYPE_POINTER;
     if (strchr(name, '[') != NULL) return TYPE_SLICE;
     char base_name[128];
@@ -1461,6 +1463,7 @@ static bool type_name_known(tess_sema *s, const char *name) {
         strcmp(name, "c_float") == 0 || strcmp(name, "c_double") == 0 ||
         strcmp(name, "str") == 0 || strcmp(name, "string") == 0 ||
         strcmp(name, "slice") == 0 || strcmp(name, "terra_slice") == 0 ||
+        strcmp(name, "atomic") == 0 ||
         strcmp(name, "bool") == 0 || strcmp(name, "boolean") == 0 ||
         strcmp(name, "null") == 0 || strcmp(name, "None") == 0 ||
         strcmp(name, "ptr") == 0 || strcmp(name, "c_void") == 0 ||
@@ -1819,6 +1822,24 @@ static bool check_c_module_member(tess_sema *s, tess_expr *e) {
     snprintf(msg, sizeof msg, "unknown member `%s` of C module (declare it with `extern fn`)", name);
     report_hint(s, e->start, e->end, "E1006", msg, suggest_c_function(s, name));
     return false;
+}
+
+/* Declared atomic[T] type of an expression, if it is an atomic value. */
+static const char *atomic_type_of_expr(tess_sema *s, tess_expr *e) {
+    if (s == NULL || e == NULL) return NULL;
+    if (e->kind == TESS_EXPR_IDENT) {
+        sym_entry *sym = scope_lookup(s->scope, e->as.ident);
+        return sym != NULL ? sym->atomic_type : NULL;
+    }
+    if (e->kind == TESS_EXPR_MEMBER) {
+        tess_class *cls = receiver_class(s, e->as.member.object);
+        tess_field *field = cls != NULL
+            ? class_find_field(cls, e->as.member.name) : NULL;
+        if (field != NULL && field->type != NULL &&
+            strncmp(field->type, "atomic[", 7) == 0)
+            return field->type;
+    }
+    return NULL;
 }
 
 static bool check_expr(tess_sema *s, tess_expr *e) {
@@ -2344,6 +2365,41 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                         return false;
                     }
                 } else if (mname != NULL &&
+                           atomic_type_of_expr(s, callee->as.member.object) != NULL) {
+                    /* Atomic operations: fixed set, fixed arity. */
+                    static const struct { const char *name; size_t arity; }
+                        atomic_methods[] = {
+                            {"load", 0}, {"store", 1}, {"exchange", 1},
+                            {"fetch_add", 1}, {"fetch_sub", 1},
+                        };
+                    const char *atomic_name = NULL;
+                    size_t arity = 0;
+                    for (size_t i = 0;
+                         i < sizeof atomic_methods / sizeof atomic_methods[0];
+                         i++) {
+                        if (strcmp(atomic_methods[i].name, mname) == 0) {
+                            atomic_name = atomic_methods[i].name;
+                            arity = atomic_methods[i].arity;
+                        }
+                    }
+                    if (atomic_name == NULL) {
+                        char msg[256];
+                        snprintf(msg, sizeof msg,
+                                 "atomic has no method `%s` (use load, store, exchange, fetch_add or fetch_sub)",
+                                 mname);
+                        report(s, callee->start, callee->end, msg);
+                        return false;
+                    }
+                    if (e->as.call.arg_count != arity) {
+                        char msg[256];
+                        snprintf(msg, sizeof msg,
+                                 "`atomic.%s` expects %zu argument%s, got %zu",
+                                 atomic_name, arity, arity == 1 ? "" : "s",
+                                 e->as.call.arg_count);
+                        report(s, e->start, e->end, msg);
+                        return false;
+                    }
+                } else if (mname != NULL &&
                            infer_expr_type(s, callee->as.member.object) == TYPE_STR) {
                     /* Builtin string methods: validate name, arity, args. */
                     const str_method_entry *sm = str_method_lookup(mname);
@@ -2866,7 +2922,9 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     scope_lookup_own(s->scope, target->as.ident);
                 declared->start = target->start;
                 declared->end = target->end;
-                if (strchr(st->as.assign.declared_type, '[') != NULL)
+                if (strncmp(st->as.assign.declared_type, "atomic[", 7) == 0)
+                    declared->atomic_type = st->as.assign.declared_type;
+                else if (strchr(st->as.assign.declared_type, '[') != NULL)
                     declared->array_type = st->as.assign.declared_type;
                 const char *record_name =
                     record_type_name(s, st->as.assign.declared_type);
@@ -3057,6 +3115,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                     if (record_name != NULL)
                         scope_lookup_own(s->scope, target->as.ident)->record_name = record_name;
                     if (st->as.assign.declared_type != NULL &&
+                        strncmp(st->as.assign.declared_type, "atomic[", 7) == 0)
+                        scope_lookup_own(s->scope, target->as.ident)->atomic_type =
+                            st->as.assign.declared_type;
+                    else if (st->as.assign.declared_type != NULL &&
                         strncmp(st->as.assign.declared_type, "slice[", 6) == 0)
                         scope_lookup_own(s->scope, target->as.ident)->array_type =
                             st->as.assign.declared_type;

@@ -120,11 +120,12 @@ and inline assembly.
 
 ## Stages
 
-1. `atomic[T]` type and the six operations, seq-cst only, single-threaded
-   semantics first.
-2. `spawn`/`join` with a pthread-based runtime and move-only captures.
-3. Channels.
-4. Atomics-aware reference counting and a stop-the-world handshake for the
+1. [x] `atomic[T]` type and operations, seq-cst only: `load`, `store`,
+   `exchange`, `fetch_add`, `fetch_sub` lower to `__atomic_*` builtins.
+   `compare_exchange` needs an out-parameter form and is still open.
+2. [ ] `spawn`/`join` with a pthread-based runtime and move-only captures.
+3. [ ] Channels.
+4. [ ] Atomics-aware reference counting and a stop-the-world handshake for the
    cycle collector.
-5. Race testing: the sanitizer matrix already runs ThreadSanitizer on the
+5. [ ] Race testing: the sanitizer matrix already runs ThreadSanitizer on the
    compiler; example programs will join it once threads exist.

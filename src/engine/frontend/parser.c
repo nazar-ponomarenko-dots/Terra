@@ -389,12 +389,13 @@ static char *parse_type_name(tess_parser *p, const char *message) {
     bool slice_parameter = false;
     while (p->cur.kind == TESS_TOK_LBRACKET) {
         advance(p);
-        if (strcmp(base, "slice") == 0 && !slice_parameter && p->cur.kind == TESS_TOK_IDENT) {
+        if ((strcmp(base, "slice") == 0 || strcmp(base, "atomic") == 0) &&
+            !slice_parameter && p->cur.kind == TESS_TOK_IDENT) {
             slice_parameter = true;
             char *element = copy_ident(p, p->cur);
             if (element == NULL) return NULL;
             advance(p);
-            if (!expect(p, TESS_TOK_RBRACKET, "`]` after slice element type")) return NULL;
+            if (!expect(p, TESS_TOK_RBRACKET, "`]` after the element type")) return NULL;
             size_t en = strlen(element);
             if (n + en + 8 >= cap) return fail_oom(p), NULL;
             type[n++] = '['; memcpy(type + n, element, en); n += en;

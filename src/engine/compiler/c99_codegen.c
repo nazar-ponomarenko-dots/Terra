@@ -629,6 +629,8 @@ static int safe_index_bound_kind(c99_codegen *gen, tess_expr *object);
 static void append_safe_index_bound(c99_codegen *gen, tess_expr *object,
                                     int kind);
 static const char *construction_class(c99_codegen *gen, tess_expr *value);
+static const char *atomic_c_type(c99_codegen *gen, const char *type);
+static const char *atomic_receiver_type(c99_codegen *gen, tess_expr *e);
 
 static void append_class_receiver(c99_codegen *gen, const char *cls,
                                   tess_expr *object) {
@@ -1025,6 +1027,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                 return cls;
             if (cls && is_class_name(gen, cls)) return cls;
             if (cls && is_record_name(gen, cls)) return cls;
+            if (cls && strncmp(cls, "atomic[", 7) == 0)
+                return atomic_c_type(gen, cls);
             if (cls && strcmp(cls, "ptr") == 0) {
                 static char pointer_type[160];
                 snprintf(pointer_type, sizeof pointer_type, "%s*",
@@ -1108,6 +1112,15 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                         if (is_class_name(gen, ret)) return ret;
                         if (is_record_name(gen, ret)) return ret;
                     }
+                }
+                /* Atomic methods: the element type, or void for store. */
+                const char *recv_atomic = atomic_receiver_type(
+                    gen, expr->as.call.callee->as.member.object);
+                if (recv_atomic != NULL) {
+                    const char *mname = expr->as.call.callee->as.member.name;
+                    if (mname != NULL && strcmp(mname, "store") == 0)
+                        return "void";
+                    return atomic_c_type(gen, recv_atomic);
                 }
                 /* Builtin string methods have fixed C result types. */
                 const c99_str_method *sm = c99_str_method_lookup(
@@ -1670,10 +1683,45 @@ static bool array_element_is_class(c99_codegen *gen, const char *tess_type,
     return is_class_name(gen, element);
 }
 
+/* C representation of an atomic value: the element type itself (or an
+ * element pointer for class elements). Returns NULL when `type` is not
+ * atomic. The result is a static buffer, valid until the next call. */
+static const char *atomic_c_type(c99_codegen *gen, const char *type) {
+    static char c_type[160];
+    if (gen == NULL || type == NULL || strncmp(type, "atomic[", 7) != 0)
+        return NULL;
+    const char *begin = type + 7;
+    size_t n = strcspn(begin, "]");
+    char element[128];
+    if (n >= sizeof element) return NULL;
+    memcpy(element, begin, n);
+    element[n] = '\0';
+    const char *base = tess_type_to_c(element);
+    snprintf(c_type, sizeof c_type, "%s%s", base,
+             is_class_name(gen, element) ? "*" : "");
+    return c_type;
+}
+
+/* Declared atomic[T] type of a receiver expression, or NULL. */
+static const char *atomic_receiver_type(c99_codegen *gen, tess_expr *e) {
+    if (gen == NULL || e == NULL) return NULL;
+    const char *type = NULL;
+    if (e->kind == TESS_EXPR_IDENT) type = get_var_class(gen, e->as.ident);
+    else if (e->kind == TESS_EXPR_MEMBER) type = member_field_type(gen, e);
+    return type != NULL && strncmp(type, "atomic[", 7) == 0 ? type : NULL;
+}
+
 static void append_declarator(c99_codegen *gen, const char *tess_type,
                               const char *name) {
     bool is_volatile = tess_type != NULL && strncmp(tess_type, "volatile ", 9) == 0;
     if (is_volatile) tess_type += 9;
+    const char *atomic_type = atomic_c_type(gen, tess_type);
+    if (atomic_type != NULL) {
+        append_fprintf(gen, "%s%s ", is_volatile ? "volatile " : "",
+                       atomic_type);
+        append_ident(gen, name);
+        return;
+    }
     bool generic_slice = tess_type != NULL && strncmp(tess_type, "slice[", 6) == 0;
     size_t base_len = generic_slice ? 5 : (tess_type != NULL ? strcspn(tess_type, "*[") : 0);
     char base[128];
@@ -2716,6 +2764,32 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             if (expr->as.call.callee && expr->as.call.callee->kind == TESS_EXPR_MEMBER) {
                 tess_expr *obj_expr = expr->as.call.callee->as.member.object;
                 const char *method = expr->as.call.callee->as.member.name ? expr->as.call.callee->as.member.name : "INVALID";
+                const char *recv_type = atomic_receiver_type(gen, obj_expr);
+                if (recv_type != NULL) {
+                    /* Atomic operations lower to GCC/Clang __atomic builtins
+                     * with sequential consistency. The receiver is evaluated
+                     * once, for its address. */
+                    const char *op = NULL;
+                    if (strcmp(method, "load") == 0) op = "__atomic_load_n";
+                    else if (strcmp(method, "store") == 0) op = "__atomic_store_n";
+                    else if (strcmp(method, "exchange") == 0) op = "__atomic_exchange_n";
+                    else if (strcmp(method, "fetch_add") == 0) op = "__atomic_fetch_add";
+                    else if (strcmp(method, "fetch_sub") == 0) op = "__atomic_fetch_sub";
+                    if (op == NULL) {
+                        gen->failed = true;
+                        break;
+                    }
+                    append_str(gen, op);
+                    append_str(gen, "(&(");
+                    c99_codegen_expr(gen, obj_expr);
+                    append_str(gen, ")");
+                    for (size_t i = 0; i < expr->as.call.arg_count; i++) {
+                        append_str(gen, ", ");
+                        c99_codegen_expr(gen, expr->as.call.args[i]);
+                    }
+                    append_str(gen, ", __ATOMIC_SEQ_CST)");
+                    break;
+                }
                 
                 /* Special: ClassName.new / ClassName.init */
                 if (obj_expr && obj_expr->kind == TESS_EXPR_IDENT && is_class_name(gen, obj_expr->as.ident)) {
@@ -3404,7 +3478,9 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 mark_declared_var(gen, name);
                 if (is_record_name(gen, dtype) || is_class_name(gen, dtype))
                     record_var_class(gen, name, dtype);
-                if (strncmp(dtype, "slice[", 6) == 0)
+                if (strncmp(dtype, "atomic[", 7) == 0)
+                    record_var_class(gen, name, dtype);
+                else if (strncmp(dtype, "slice[", 6) == 0)
                     record_var_element(gen, name, "terra_slice",
                                        slice_element_decl_type(dtype));
                 else if (strchr(dtype, '[') != NULL)
@@ -3827,6 +3903,10 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         record_var_class(gen, stmt->as.assign.target->as.ident,
                                          stmt->as.assign.declared_type);
                     if (stmt->as.assign.declared_type != NULL &&
+                        strncmp(stmt->as.assign.declared_type, "atomic[", 7) == 0)
+                        record_var_class(gen, stmt->as.assign.target->as.ident,
+                                         stmt->as.assign.declared_type);
+                    else if (stmt->as.assign.declared_type != NULL &&
                         strchr(stmt->as.assign.declared_type, '[') != NULL)
                         record_var_element(gen, stmt->as.assign.target->as.ident,
                                            "fixedarray", stmt->as.assign.declared_type);
