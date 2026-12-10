@@ -1736,6 +1736,18 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         parallel = true;
         advance(p);
     }
+    if (p->cur.kind == TESS_TOK_IDENT && token_is_word(p, p->cur, "parallel") &&
+        p->next.kind == TESS_TOK_LBRACE) {
+        /* parallel { section; section; }: each direct statement is a section. */
+        uint32_t start = (uint32_t)p->cur.start;
+        advance(p);
+        tess_stmt *body = parse_block_body(p);
+        if (body == NULL) return NULL;
+        tess_stmt *stmt = new_stmt(p, TESS_STMT_PARALLEL, start, body->end);
+        if (stmt == NULL) return NULL;
+        stmt->as.parallel_body = body;
+        return stmt;
+    }
     if (p->cur.kind == TESS_TOK_KW_FOR) {
         uint32_t start = (uint32_t)p->cur.start;
         advance(p);

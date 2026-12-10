@@ -4620,6 +4620,52 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
              * explicitly marked region when `--safe` is enabled. */
             c99_codegen_stmt(gen, stmt->as.unsafe_body);
             break;
+        case TESS_STMT_PARALLEL: {
+            /* Each direct statement of the body is an OpenMP section. */
+            if (gen->freestanding || stmt->as.parallel_body == NULL) {
+                gen->failed = true;
+                break;
+            }
+            gen->threaded = true;
+            tess_stmt *body = stmt->as.parallel_body;
+            bool is_block = body->kind == TESS_STMT_BLOCK;
+            size_t sections = is_block ? body->as.block.count : 1;
+            append_indent(gen);
+            append_str(gen, "#ifdef _OPENMP\n");
+            append_indent(gen);
+            append_str(gen, "#pragma omp parallel sections\n");
+            append_indent(gen);
+            append_str(gen, "#endif\n");
+            append_indent(gen);
+            append_str(gen, "{\n");
+            gen->indent_level++;
+            for (size_t i = 0; i < sections; i++) {
+                append_indent(gen);
+                append_str(gen, "#ifdef _OPENMP\n");
+                append_indent(gen);
+                append_str(gen, "#pragma omp section\n");
+                append_indent(gen);
+                append_str(gen, "#endif\n");
+                append_indent(gen);
+                append_str(gen, "{\n");
+                gen->indent_level++;
+                size_t saved_declared = gen->declared_count;
+                size_t saved_vars = gen->var_count;
+                size_t saved_owned = gen->owned_count;
+                c99_codegen_stmt(gen, is_block ? body->as.block.items[i] : body);
+                release_owned_since(gen, saved_owned);
+                gen->owned_count = saved_owned;
+                gen->declared_count = saved_declared;
+                gen->var_count = saved_vars;
+                gen->indent_level--;
+                append_indent(gen);
+                append_str(gen, "}\n");
+            }
+            gen->indent_level--;
+            append_indent(gen);
+            append_str(gen, "}\n");
+            break;
+        }
         case TESS_STMT_IMPORT:
             /* Imports are compile-time declarations. */
             break;

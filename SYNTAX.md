@@ -233,8 +233,19 @@ parallel for i in 0..n reduction(+: total) {
   private copy and combines them at the end, so accumulation needs no atomic
   and no manual synchronization. The variables must be declared outside the
   loop and be numeric.
-- `parallel` is contextual: it is only special directly before `for`, so it
-  remains usable as an ordinary identifier.
+- `parallel { ... }` is a parallel region: every direct statement in the
+  block is an OpenMP section (`#pragma omp parallel sections`) and runs
+  concurrently. Sections run in the same function, so they share the
+  surrounding variables; use `atomic[T]` or reductions for shared writes.
+- `parallel` is contextual: it is only special directly before `for` or `{`,
+  so it remains usable as an ordinary identifier.
+
+```t
+parallel {
+    { read_and_process(0); }
+    { read_and_process(1); }
+}
+```
 
 ### `match`
 

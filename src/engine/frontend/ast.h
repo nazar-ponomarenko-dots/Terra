@@ -72,6 +72,7 @@ typedef enum {
     ,TESS_STMT_ASM
     ,TESS_STMT_RECORD
     ,TESS_STMT_UNSAFE
+    ,TESS_STMT_PARALLEL
 } tess_stmt_kind;
 
 struct tess_stmt {
@@ -140,6 +141,7 @@ struct tess_stmt {
         struct { char *text; bool is_volatile; } assembly;
         tess_record *record_decl;
         tess_stmt *unsafe_body;
+        tess_stmt *parallel_body; /* parallel { sections } */
     } as;
 };
 

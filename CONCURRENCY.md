@@ -13,6 +13,11 @@ program builds and runs serially when `-fopenmp` is absent, and `terra
 --compile` adds `-fopenmp` automatically when the generated code contains the
 pragma.
 
+`parallel { section; section; }` is the task-parallel counterpart: each direct
+statement of the region is an OpenMP section and runs concurrently with the
+others while sharing the surrounding variables (protect shared writes with
+`atomic[T]`).
+
 The loop must be canonical for OpenMP (integer induction variable,
 loop-invariant bound, constant step). The body runs in several threads:
 - iterations must not write shared data unless it is atomic or disjoint (each

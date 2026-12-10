@@ -792,6 +792,8 @@ static bool stmt_contains_unsafe(const tess_stmt *st) {
     switch (st->kind) {
         case TESS_STMT_UNSAFE:
             return true;
+        case TESS_STMT_PARALLEL:
+            return stmt_contains_unsafe(st->as.parallel_body);
         case TESS_STMT_BLOCK:
             for (size_t i = 0; i < st->as.block.count; i++)
                 if (stmt_contains_unsafe(st->as.block.items[i])) return true;
@@ -3561,6 +3563,19 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
             return true;
         }
 
+        case TESS_STMT_PARALLEL: {
+            if (s->safe_mode && s->unsafe_depth == 0) {
+                report(s, st->start, st->end,
+                       "parallel regions are unchecked in `--safe`; put them inside `unsafe { ... }`");
+                return false;
+            }
+            if (st->as.parallel_body == NULL) {
+                report(s, st->start, st->end, "parallel region has no body");
+                return false;
+            }
+            return check_stmt(s, st->as.parallel_body);
+        }
+
         case TESS_STMT_UNSAFE: {
             if (st->as.unsafe_body == NULL) {
                 report(s, st->start, st->end, "unsafe block has no body");
@@ -4839,6 +4854,8 @@ static bool flow_stmt(flow_state *f, tess_stmt *st) {
         }
         case TESS_STMT_UNSAFE:
             return flow_stmt(f, st->as.unsafe_body);
+        case TESS_STMT_PARALLEL:
+            return flow_stmt(f, st->as.parallel_body);
         case TESS_STMT_RETURN:
             if (st->as.ret != NULL) (void)flow_eval(f, st->as.ret);
             return false;
