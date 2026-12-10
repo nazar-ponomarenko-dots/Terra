@@ -354,15 +354,29 @@ static bool owns_live_reference(c99_codegen *gen, const char *name) {
     return idx >= 0 && gen->owned_released[idx] == 0;
 }
 
+static bool is_record_name(c99_codegen *gen, const char *name);
+static bool record_needs_rc(c99_codegen *gen, const char *name);
+
+/* Emit the release matching an owned entry: classes use the RC helpers,
+ * records use their generated release helper. */
+static void append_owned_release(c99_codegen *gen, size_t idx) {
+    const char *name = gen->owned_names[idx];
+    const char *type = gen->owned_classes[idx];
+    append_indent(gen);
+    if (type != NULL && is_record_name(gen, type))
+        append_fprintf(gen, "%s_rc_release(&%s);\n", type, name);
+    else
+        append_fprintf(gen, "terra_rc_release(%s);\n", name);
+    gen->owned_released[idx] = 1;
+}
+
 /* Release every live owned reference in reverse declaration order, as a C
  * scope exit would. */
 static void release_all_owned(c99_codegen *gen) {
     for (size_t i = gen->owned_count; i > 0; i--) {
         long idx = (long)(i - 1);
         if (gen->owned_released[idx] != 0) continue;
-        append_indent(gen);
-        append_fprintf(gen, "terra_rc_release(%s);\n", gen->owned_names[idx]);
-        gen->owned_released[idx] = 1;
+        append_owned_release(gen, (size_t)idx);
     }
 }
 
@@ -373,9 +387,7 @@ static void release_owned_since(c99_codegen *gen, size_t from) {
     for (size_t i = gen->owned_count; i > from; i--) {
         size_t idx = i - 1;
         if (gen->owned_released[idx] != 0) continue;
-        append_indent(gen);
-        append_fprintf(gen, "terra_rc_release(%s);\n", gen->owned_names[idx]);
-        gen->owned_released[idx] = 1;
+        append_owned_release(gen, idx);
     }
 }
 
@@ -406,7 +418,8 @@ static bool expr_produces_owned(c99_codegen *gen, tess_expr *value) {
     else if (callee != NULL && callee->kind == TESS_EXPR_MEMBER)
         ret = method_ret_type_name(gen, callee->as.member.object,
                                    callee->as.member.name);
-    return ret != NULL && is_class_name(gen, ret);
+    if (ret != NULL && is_class_name(gen, ret)) return true;
+    return ret != NULL && is_record_name(gen, ret) && record_needs_rc(gen, ret);
 }
 
 /* Return `value` to the caller. The caller becomes the owner of the returned
@@ -422,6 +435,7 @@ static bool expr_is_string_like(c99_codegen *gen, tess_expr *e);
 static bool expr_is_float_like(c99_codegen *gen, tess_expr *e);
 static bool is_class_name(c99_codegen *gen, const char *name);
 static bool is_record_name(c99_codegen *gen, const char *name);
+static bool record_needs_rc(c99_codegen *gen, const char *name);
 static tess_record *find_record(c99_codegen *gen, const char *name);
 static tess_field *find_field(tess_class *cls, const char *name);
 static tess_class *find_class(c99_codegen *gen, const char *name);
@@ -846,6 +860,7 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             if (narrow_signed_bounds(cls, &signed_min, &signed_max))
                 return cls;
             if (cls && is_class_name(gen, cls)) return cls;
+            if (cls && is_record_name(gen, cls)) return cls;
             if (cls && strcmp(cls, "ptr") == 0) {
                 static char pointer_type[160];
                 snprintf(pointer_type, sizeof pointer_type, "%s*",
@@ -988,6 +1003,7 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                         return float_c_type(field->type);
                     if (is_pointer_type_name(field->type)) return "void*";
                     if (is_class_name(gen, field->type)) return field->type;
+                    if (is_record_name(gen, field->type)) return field->type;
                 } else if (field == NULL) {
                     /* A bare method reference (`n = a.get;`) calls it. */
                     const char *ret = method_ret_type_name(
@@ -1215,6 +1231,30 @@ static bool is_record_name(c99_codegen *gen, const char *name) {
     return find_record(gen, name) != NULL;
 }
 
+/* True when a record (transitively through record fields) contains a class
+ * reference, so copies of it must retain and destruction must release.
+ * Unions are skipped: only one member is active and we cannot know which. */
+static bool record_needs_rc(c99_codegen *gen, const char *name) {
+    if (gen == NULL || name == NULL || gen->program == NULL) return false;
+    for (size_t i = 0; i < gen->program->count; i++) {
+        tess_stmt *st = gen->program->items[i];
+        if (st == NULL || st->kind != TESS_STMT_RECORD ||
+            st->as.record_decl == NULL ||
+            strcmp(st->as.record_decl->name, name) != 0) continue;
+        tess_record *record = st->as.record_decl;
+        if (record->is_union) return false;
+        for (size_t j = 0; j < record->field_count; j++) {
+            const char *type = record->fields[j].type;
+            if (type == NULL) continue;
+            if (is_class_name(gen, type)) return true;
+            if (is_record_name(gen, type) && record_needs_rc(gen, type))
+                return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 static const char *expr_record_type(c99_codegen *gen, tess_expr *expr) {
     if (expr == NULL) return NULL;
     if (expr->kind == TESS_EXPR_RECORD_INIT) return expr->as.record_init.type_name;
@@ -1236,6 +1276,14 @@ static const char *expr_record_type(c99_codegen *gen, tess_expr *expr) {
                 if (strcmp(record->fields[i].name, expr->as.member.name) == 0 &&
                     is_record_name(gen, record->fields[i].type))
                     return record->fields[i].type;
+        }
+        /* A record-typed field of a class instance (h.pair). */
+        const char *owner = expr_class(gen, expr->as.member.object);
+        tess_class *cls = find_class(gen, owner);
+        if (cls != NULL) {
+            tess_field *field = find_field(cls, expr->as.member.name);
+            if (field != NULL && is_record_name(gen, field->type))
+                return field->type;
         }
     }
     return NULL;
@@ -1496,6 +1544,8 @@ static void c99_codegen_generate_class_init_helpers(c99_codegen *gen,
                                                      tess_program *program);
 static void c99_codegen_generate_class_deinits(c99_codegen *gen,
                                                tess_program *program);
+static void c99_codegen_generate_record_rc(c99_codegen *gen,
+                                           tess_program *program);
 /**
  * @brief Check if an expression is a float literal or has float type
  */
@@ -1833,13 +1883,14 @@ static const char *expr_class(c99_codegen *gen, tess_expr *e) {
     if (e->kind == TESS_EXPR_IDENT) {
         if (strcmp(e->as.ident, "self") == 0) return gen->current_class;
         const char *cls = get_var_class(gen, e->as.ident);
-        if (cls != NULL) return cls;
+        if (cls != NULL && is_class_name(gen, cls)) return cls;
         if (is_class_name(gen, e->as.ident)) return e->as.ident;
         /* Bare field of the current class (`other.setx(...)` in a method). */
         if (gen->current_class != NULL) {
             tess_field *field = find_field(find_class(gen, gen->current_class),
                                            e->as.ident);
-            if (field != NULL) return field->type;
+            if (field != NULL && is_class_name(gen, field->type))
+                return field->type;
         }
         return NULL;
     }
@@ -1847,7 +1898,8 @@ static const char *expr_class(c99_codegen *gen, tess_expr *e) {
         const char *owner = expr_class(gen, e->as.member.object);
         if (owner != NULL) {
             tess_field *field = find_field(find_class(gen, owner), e->as.member.name);
-            return field != NULL ? field->type : NULL;
+            return field != NULL && is_class_name(gen, field->type)
+                ? field->type : NULL;
         }
         tess_record *record = find_record(
             gen, expr_record_type(gen, e->as.member.object));
@@ -3311,11 +3363,21 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 }
                 if (target_type == NULL && declared_class_type != NULL)
                     target_type = declared_class_type;
+                const char *assigned_record = expr_record_type(
+                    gen, stmt->as.assign.value);
+                if (assigned_record == NULL && target_type != NULL &&
+                    is_record_name(gen, target_type))
+                    assigned_record = target_type;
+                if (assigned_record != NULL &&
+                    !record_needs_rc(gen, assigned_record))
+                    assigned_record = NULL;
                 /* Overwriting an owned local: keep the old reference until
                  * the new value is stored (so `x = x;` cannot deinit x), then
                  * release it. */
                 bool had_owned = false;
                 unsigned long prev_id = 0;
+                const char *prev_type = NULL;
+                bool prev_is_record = false;
                 bool target_is_field =
                     stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
                     gen->current_class != NULL &&
@@ -3329,8 +3391,13 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                                            stmt->as.assign.target->as.ident);
                     if (idx >= 0 && gen->owned_classes[idx] != NULL) {
                         prev_id = gen->temp_counter++;
-                        append_fprintf(gen, "%s* __terra_prev_%lu = %s;\n",
-                                       gen->owned_classes[idx], prev_id,
+                        prev_type = gen->owned_classes[idx];
+                        prev_is_record = is_record_name(gen, prev_type);
+                        append_fprintf(gen,
+                                       prev_is_record
+                                           ? "%s __terra_prev_%lu = %s;\n"
+                                           : "%s* __terra_prev_%lu = %s;\n",
+                                       prev_type, prev_id,
                                        stmt->as.assign.target->as.ident);
                         append_indent(gen);
                         had_owned = true;
@@ -3367,6 +3434,43 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     append_indent(gen);
                     append_fprintf(gen, "terra_rc_release(__terra_old_%lu);\n",
                                    id);
+                    gen->indent_level--;
+                    append_indent(gen);
+                    append_str(gen, "}\n");
+                    break;
+                }
+                /* Record field or element store holding class references:
+                 * retain the stored copy and release the previous one. */
+                if (!new_local && assigned_record != NULL &&
+                    (stmt->as.assign.target->kind == TESS_EXPR_MEMBER ||
+                     stmt->as.assign.target->kind == TESS_EXPR_INDEX)) {
+                    unsigned long id = gen->temp_counter++;
+                    bool retain_value = !expr_produces_owned(
+                        gen, stmt->as.assign.value);
+                    append_str(gen, "{\n");
+                    gen->indent_level++;
+                    append_indent(gen);
+                    append_fprintf(gen, "%s* __terra_slot_%lu = &(",
+                                   assigned_record, id);
+                    c99_codegen_expr(gen, stmt->as.assign.target);
+                    append_str(gen, ");\n");
+                    append_indent(gen);
+                    append_fprintf(gen,
+                                   "%s __terra_old_%lu = *__terra_slot_%lu;\n",
+                                   assigned_record, id, id);
+                    append_indent(gen);
+                    append_fprintf(gen, "*__terra_slot_%lu = ", id);
+                    c99_codegen_assignment_value(gen, assigned_record,
+                                                 stmt->as.assign.value);
+                    append_str(gen, ";\n");
+                    if (retain_value) {
+                        append_indent(gen);
+                        append_fprintf(gen, "%s_rc_retain(__terra_slot_%lu);\n",
+                                       assigned_record, id);
+                    }
+                    append_indent(gen);
+                    append_fprintf(gen, "%s_rc_release(&__terra_old_%lu);\n",
+                                   assigned_record, id);
                     gen->indent_level--;
                     append_indent(gen);
                     append_str(gen, "}\n");
@@ -3627,8 +3731,12 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 append_str(gen, ";\n");
                 if (had_owned) {
                     append_indent(gen);
-                    append_fprintf(gen, "terra_rc_release(__terra_prev_%lu);\n",
-                                   prev_id);
+                    if (prev_is_record)
+                        append_fprintf(gen, "%s_rc_release(&__terra_prev_%lu);\n",
+                                       prev_type, prev_id);
+                    else
+                        append_fprintf(gen, "terra_rc_release(__terra_prev_%lu);\n",
+                                       prev_id);
                 }
                 /* The receiving variable now owns the reference produced by
                  * this assignment (a fresh object, a call result or an
@@ -3657,6 +3765,17 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         mark_owned_var(gen,
                                        stmt->as.assign.target->as.ident,
                                        assigned_class);
+                    } else if (assigned_record != NULL) {
+                        if (!expr_produces_owned(gen,
+                                                 stmt->as.assign.value)) {
+                            append_indent(gen);
+                            append_fprintf(gen, "%s_rc_retain(&%s);\n",
+                                           assigned_record,
+                                           stmt->as.assign.target->as.ident);
+                        }
+                        mark_owned_var(gen,
+                                       stmt->as.assign.target->as.ident,
+                                       assigned_record);
                     } else if (owned >= 0) {
                         mark_owned_var(gen,
                                        stmt->as.assign.target->as.ident,
@@ -4190,6 +4309,81 @@ static void c99_codegen_generate_functions(c99_codegen *gen,
     }
 }
 
+/* Retain/release/traverse helpers for records that contain class references.
+ * Records are values copied freely, so every owning copy retains and every
+ * destruction releases; the collector traverses them through children. */
+static void c99_codegen_generate_record_rc(c99_codegen *gen,
+                                           tess_program *program) {
+    if (!gen || !program) return;
+    bool any = false;
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *stmt = program->items[i];
+        if (!stmt || stmt->kind != TESS_STMT_RECORD || !stmt->as.record_decl)
+            continue;
+        tess_record *record = stmt->as.record_decl;
+        if (!record_needs_rc(gen, record->name)) continue;
+        append_fprintf(gen, "TERRA_MAYBE_UNUSED static void %s_rc_retain(%s* v);\n",
+                       record->name, record->name);
+        append_fprintf(gen, "TERRA_MAYBE_UNUSED static void %s_rc_release(%s* v);\n",
+                       record->name, record->name);
+        append_fprintf(gen,
+                       "TERRA_MAYBE_UNUSED static void %s_rc_children(%s* v, void (*visit)(void*));\n",
+                       record->name, record->name);
+        any = true;
+    }
+    if (!any) return;
+    append_str(gen, "\n");
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *stmt = program->items[i];
+        if (!stmt || stmt->kind != TESS_STMT_RECORD || !stmt->as.record_decl)
+            continue;
+        tess_record *record = stmt->as.record_decl;
+        if (!record_needs_rc(gen, record->name)) continue;
+        append_fprintf(gen, "TERRA_MAYBE_UNUSED static void %s_rc_retain(%s* v) {\n",
+                       record->name, record->name);
+        append_str(gen, "    (void)v;\n");
+        for (size_t j = 0; j < record->field_count; j++) {
+            tess_field *field = &record->fields[j];
+            if (is_class_name(gen, field->type))
+                append_fprintf(gen, "    terra_rc_retain(v->%s);\n",
+                               field->name);
+            else if (is_record_name(gen, field->type) &&
+                     record_needs_rc(gen, field->type))
+                append_fprintf(gen, "    %s_rc_retain(&v->%s);\n",
+                               field->type, field->name);
+        }
+        append_str(gen, "}\n");
+        append_fprintf(gen, "TERRA_MAYBE_UNUSED static void %s_rc_release(%s* v) {\n",
+                       record->name, record->name);
+        append_str(gen, "    (void)v;\n");
+        for (size_t j = 0; j < record->field_count; j++) {
+            tess_field *field = &record->fields[j];
+            if (is_class_name(gen, field->type))
+                append_fprintf(gen, "    terra_rc_release(v->%s);\n",
+                               field->name);
+            else if (is_record_name(gen, field->type) &&
+                     record_needs_rc(gen, field->type))
+                append_fprintf(gen, "    %s_rc_release(&v->%s);\n",
+                               field->type, field->name);
+        }
+        append_str(gen, "}\n");
+        append_fprintf(gen,
+                       "TERRA_MAYBE_UNUSED static void %s_rc_children(%s* v, void (*visit)(void*)) {\n",
+                       record->name, record->name);
+        append_str(gen, "    (void)v;\n    (void)visit;\n");
+        for (size_t j = 0; j < record->field_count; j++) {
+            tess_field *field = &record->fields[j];
+            if (is_class_name(gen, field->type))
+                append_fprintf(gen, "    visit(v->%s);\n", field->name);
+            else if (is_record_name(gen, field->type) &&
+                     record_needs_rc(gen, field->type))
+                append_fprintf(gen, "    %s_rc_children(&v->%s, visit);\n",
+                               field->type, field->name);
+        }
+        append_str(gen, "}\n\n");
+    }
+}
+
 /* Per-class finalizer run when the last owned reference is released. It
  * releases the references held by class-typed fields; the memory itself stays
  * in the region arena until program exit, so a stale uncounted pointer can
@@ -4217,8 +4411,13 @@ static void c99_codegen_generate_class_deinits(c99_codegen *gen,
         append_str(gen, "    (void)self;\n");
         for (size_t j = 0; j < cls->field_count; j++) {
             tess_field *field = &cls->fields[j];
-            if (!is_class_name(gen, field->type)) continue;
-            append_fprintf(gen, "    terra_rc_release(self->%s);\n", field->name);
+            if (is_class_name(gen, field->type))
+                append_fprintf(gen, "    terra_rc_release(self->%s);\n",
+                               field->name);
+            else if (is_record_name(gen, field->type) &&
+                     record_needs_rc(gen, field->type))
+                append_fprintf(gen, "    %s_rc_release(&self->%s);\n",
+                               field->type, field->name);
         }
         append_str(gen, "}\n");
         append_fprintf(gen, "static void %s_rc_children(void* obj, void (*visit)(void*)) {\n",
@@ -4227,8 +4426,12 @@ static void c99_codegen_generate_class_deinits(c99_codegen *gen,
         append_str(gen, "    (void)self;\n    (void)visit;\n");
         for (size_t j = 0; j < cls->field_count; j++) {
             tess_field *field = &cls->fields[j];
-            if (!is_class_name(gen, field->type)) continue;
-            append_fprintf(gen, "    visit(self->%s);\n", field->name);
+            if (is_class_name(gen, field->type))
+                append_fprintf(gen, "    visit(self->%s);\n", field->name);
+            else if (is_record_name(gen, field->type) &&
+                     record_needs_rc(gen, field->type))
+                append_fprintf(gen, "    %s_rc_children(&self->%s, visit);\n",
+                               field->type, field->name);
         }
         append_str(gen, "}\n\n");
     }
@@ -4278,6 +4481,19 @@ static void c99_codegen_generate_class_init_helpers(c99_codegen *gen,
 static void c99_codegen_generate_classes(c99_codegen *gen, tess_program *program) {
     if (!gen || !program) return;
 
+    /* Forward typedefs first: records may hold class references and methods
+     * refer to classes declared later. */
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *stmt = program->items[i];
+        if (stmt && stmt->kind == TESS_STMT_CLASS && stmt->as.class_decl) {
+            append_str(gen, "typedef struct ");
+            append_ident(gen, stmt->as.class_decl->name);
+            append_str(gen, " ");
+            append_ident(gen, stmt->as.class_decl->name);
+            append_str(gen, ";\n");
+        }
+    }
+
     for (size_t i = 0; i < program->count; i++) {
         tess_stmt *stmt = program->items[i];
         if (!stmt || stmt->kind != TESS_STMT_RECORD || !stmt->as.record_decl) continue;
@@ -4299,17 +4515,7 @@ static void c99_codegen_generate_classes(c99_codegen *gen, tess_program *program
         append_str(gen, "};\n\n");
     }
 
-    /* Forward typedefs let fields and signatures refer to later classes. */
-    for (size_t i = 0; i < program->count; i++) {
-        tess_stmt *stmt = program->items[i];
-        if (stmt && stmt->kind == TESS_STMT_CLASS && stmt->as.class_decl) {
-            append_str(gen, "typedef struct ");
-            append_ident(gen, stmt->as.class_decl->name);
-            append_str(gen, " ");
-            append_ident(gen, stmt->as.class_decl->name);
-            append_str(gen, ";\n");
-        }
-    }
+    c99_codegen_generate_record_rc(gen, program);
 
     /* Method prototypes are needed before init helpers and method bodies. */
     append_str(gen, "\n");
