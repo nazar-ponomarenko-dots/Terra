@@ -194,18 +194,20 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   - **Cycles** become impossible without `weak`: a cycle needs an owning
     back-edge, and a back-edge requires a second owner.
   Implemented: owner tracking for class locals and parameters, moves on
-  assignment, field and element stores and returns, borrows for receivers,
-  ordinary parameters and `weak`, use-after-move errors, and then/else and
-  loop merging. Not enforced yet: escaping borrows (the address of a local
-  stored where it outlives the local), record fields as owners, and precise
-  per-path liveness (a variable assigned in one branch and moved in the other
-  is reported as maybe-moved).
+  assignment, field and element stores, record initializers and returns,
+  borrows for receivers, ordinary parameters and `weak`, record aggregates
+  that contain class references, borrow tracking for `&owner` and owner
+  slices (a borrow stored in a field, returned or passed to a call is
+  rejected unless it happens inside `unsafe`), use-after-move errors, and
+  then/else and loop merging. The merge is deliberately conservative: a
+  variable moved on one branch is "maybe moved" after the join until it is
+  reassigned.
 
   Acceptance: every example that passes today without aliasing still passes
-  with the flag (34 of 36; the two ARC examples deliberately alias), the
-  aliasing examples are rejected, and accepted programs keep their output.
-  Non-goals: reference lifetimes and a full Rust-style borrow checker; the
-  mode proves unique ownership, not arbitrary sharing.
+  with the flag (33 of 36; the three ARC examples deliberately alias or move
+  records), the aliasing examples are rejected, and accepted programs keep
+  their output. Non-goals: reference lifetimes and a full Rust-style borrow
+  checker; the mode proves unique ownership, not arbitrary sharing.
 
 Each stage must keep every existing e2e example byte-for-byte identical in
 output, in both normal and `--safe` modes, and add the corresponding sanitizer

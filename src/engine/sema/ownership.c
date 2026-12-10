@@ -19,6 +19,7 @@ typedef struct {
     const char *name;
     const char *cls;
     int state;
+    const char *borrow_of; /* set for a pointer aliasing an owner */
 } ow_var;
 
 typedef struct {
@@ -33,6 +34,7 @@ typedef struct {
     size_t *scopes;
     size_t scope_count;
     size_t scope_cap;
+    int unsafe_depth;
     bool failed;
 } ow_ctx;
 
@@ -43,6 +45,7 @@ typedef struct {
 
 static ow_var *ow_lookup(ow_ctx *c, const char *name);
 static void ow_loop_merge(ow_ctx *c, ow_snapshot snap);
+static tess_expr *ow_root_ident(tess_expr *e);
 
 /* ---------- diagnostics ---------- */
 
@@ -121,6 +124,30 @@ static tess_field *ow_find_record_field(tess_record *record, const char *name) {
     for (size_t i = 0; i < record->field_count; i++)
         if (strcmp(record->fields[i].name, name) == 0) return &record->fields[i];
     return NULL;
+}
+
+/* A record that (transitively) contains a class reference is an owner
+ * aggregate, like a class instance. */
+static bool ow_record_has_class(ow_ctx *c, const char *name, int depth) {
+    if (name == NULL || depth > 32) return false;
+    tess_record *record = ow_find_record(c, name);
+    if (record == NULL || record->is_union) return false;
+    for (size_t i = 0; i < record->field_count; i++) {
+        const char *type = record->fields[i].type;
+        if (type == NULL) continue;
+        if (ow_is_class(c, type)) return true;
+        if (ow_find_record(c, type) != NULL &&
+            ow_record_has_class(c, type, depth + 1))
+            return true;
+    }
+    return false;
+}
+
+/* Does the named type own references that strict mode must track? */
+static bool ow_owner_type(ow_ctx *c, const char *name) {
+    if (name == NULL) return false;
+    if (ow_is_class(c, name)) return true;
+    return ow_find_record(c, name) != NULL && ow_record_has_class(c, name, 0);
 }
 
 static const char *ow_fn_ret_type(ow_ctx *c, const char *name) {
@@ -247,6 +274,13 @@ static const char *ow_expr_class(ow_ctx *c, tess_expr *e) {
     }
 }
 
+/* Owner type of a value: a class instance or an owning record. */
+static const char *ow_value_type(ow_ctx *c, tess_expr *e) {
+    const char *record = ow_expr_record(c, e);
+    if (record != NULL && ow_record_has_class(c, record, 0)) return record;
+    return ow_expr_class(c, e);
+}
+
 /* ---------- variable table ---------- */
 
 static ow_var *ow_lookup(ow_ctx *c, const char *name) {
@@ -268,6 +302,7 @@ static bool ow_declare(ow_ctx *c, const char *name, const char *cls, int state) 
     c->vars[c->var_count].name = name;
     c->vars[c->var_count].cls = cls;
     c->vars[c->var_count].state = state;
+    c->vars[c->var_count].borrow_of = NULL;
     c->var_count++;
     return true;
 }
@@ -315,13 +350,53 @@ static void ow_take(ow_ctx *c, tess_expr *e) {
     if (e->kind == TESS_EXPR_IDENT) {
         ow_check_read(c, e);
         ow_var *v = ow_lookup(c, e->as.ident);
-        if (v != NULL && v->cls != NULL && v->state != OW_BORROW) {
+        if (v != NULL && v->cls != NULL && v->state != OW_BORROW &&
+            ow_owner_type(c, v->cls)) {
             v->state = OW_MOVED;
             return;
         }
         return;
     }
+    if (e->kind == TESS_EXPR_RECORD_INIT) {
+        /* The aggregate takes ownership of its class-valued fields. */
+        for (size_t i = 0; i < e->as.record_init.count; i++)
+            ow_take(c, e->as.record_init.values[i]);
+        return;
+    }
     ow_scan(c, e);
+}
+
+/* Owner whose storage a borrow expression points into: an aliasing pointer
+ * variable, `&owner` (also `&owner.field`) or a slice of the owner. */
+static const char *ow_borrow_source(ow_ctx *c, tess_expr *e) {
+    if (c == NULL || e == NULL) return NULL;
+    if (e->kind == TESS_EXPR_IDENT) {
+        ow_var *v = ow_lookup(c, e->as.ident);
+        return v != NULL ? v->borrow_of : NULL;
+    }
+    tess_expr *base = NULL;
+    if (e->kind == TESS_EXPR_UNARY && e->as.unary.op == TESS_UN_ADDRESS)
+        base = ow_root_ident(e->as.unary.operand);
+    else if (e->kind == TESS_EXPR_SLICE)
+        base = ow_root_ident(e->as.slice.object);
+    if (base == NULL) return NULL;
+    ow_var *v = ow_lookup(c, base->as.ident);
+    if (v != NULL && v->cls != NULL && ow_owner_type(c, v->cls))
+        return v->name;
+    return NULL;
+}
+
+/* A borrow may not outlive the local it points into. Without lifetimes the
+ * checker rejects the conservative cases: an aliasing pointer or slice stored
+ * in a field, returned, or passed to a call. Inside unsafe the obligations are
+ * the programmer's, so the check is skipped there. */
+static void ow_check_borrow_escape(ow_ctx *c, tess_expr *e) {
+    if (c->failed || e == NULL || c->unsafe_depth > 0) return;
+    const char *owner = ow_borrow_source(c, e);
+    if (owner == NULL) return;
+    char msg[256];
+    snprintf(msg, sizeof msg, "borrow of `%s` escapes its owner here", owner);
+    ow_error(c, e->start, e->end, msg);
 }
 
 static void ow_scan(ow_ctx *c, tess_expr *e) {
@@ -346,8 +421,10 @@ static void ow_scan(ow_ctx *c, tess_expr *e) {
             return;
         case TESS_EXPR_CALL:
             ow_scan(c, e->as.call.callee);
-            for (size_t i = 0; i < e->as.call.arg_count; i++)
+            for (size_t i = 0; i < e->as.call.arg_count; i++) {
+                ow_check_borrow_escape(c, e->as.call.args[i]);
                 ow_scan(c, e->as.call.args[i]);
+            }
             return;
         case TESS_EXPR_ASSIGN:
             ow_scan(c, e->as.assign.target);
@@ -428,25 +505,45 @@ static void ow_block(ow_ctx *c, tess_stmt *body) {
     }
 }
 
+/* Base variable of a member/index chain (`x.a[0]` -> `x`). */
+static tess_expr *ow_root_ident(tess_expr *e) {
+    while (e != NULL) {
+        if (e->kind == TESS_EXPR_IDENT) return e;
+        if (e->kind == TESS_EXPR_MEMBER) { e = e->as.member.object; continue; }
+        if (e->kind == TESS_EXPR_INDEX) { e = e->as.index.object; continue; }
+        return NULL;
+    }
+    return NULL;
+}
+
 static void ow_declare_target(ow_ctx *c, tess_expr *target, tess_expr *value,
                               const char *declared_type) {
     if (target == NULL || target->kind != TESS_EXPR_IDENT) return;
-    const char *cls = declared_type != NULL && ow_is_class(c, declared_type)
-        ? declared_type
-        : ow_expr_class(c, value);
-    if (cls == NULL) return;
+    const char *cls = NULL;
+    if (declared_type != NULL &&
+        (ow_owner_type(c, declared_type) ||
+         ow_is_class(c, declared_type) ||
+         ow_find_record(c, declared_type) != NULL))
+        cls = declared_type;
+    if (cls == NULL) cls = ow_value_type(c, value);
     bool weak_value = value != NULL && value->kind == TESS_EXPR_CALL &&
         value->as.call.callee != NULL &&
         value->as.call.callee->kind == TESS_EXPR_IDENT &&
         value->as.call.callee->as.ident != NULL &&
         strcmp(value->as.call.callee->as.ident, "weak") == 0;
+    /* A pointer or slice produced from an owner aliases it; it must not
+     * escape while the owner is alive. */
+    const char *borrow_of = ow_borrow_source(c, value);
     ow_var *existing = ow_lookup(c, target->as.ident);
-    int state = weak_value ? OW_BORROW : OW_OWNED;
+    int state = (weak_value || borrow_of != NULL) ? OW_BORROW : OW_OWNED;
     if (existing != NULL) {
         existing->cls = cls;
         existing->state = state;
+        existing->borrow_of = borrow_of;
     } else {
         ow_declare(c, target->as.ident, cls, state);
+        ow_var *declared = ow_lookup(c, target->as.ident);
+        if (declared != NULL) declared->borrow_of = borrow_of;
     }
 }
 
@@ -475,6 +572,7 @@ static void ow_stmt(ow_ctx *c, tess_stmt *st) {
             }
             /* Field or element store: the container is read, the value moves. */
             ow_scan(c, target);
+            ow_check_borrow_escape(c, value);
             ow_take(c, value);
             return;
         }
@@ -536,13 +634,16 @@ static void ow_stmt(ow_ctx *c, tess_stmt *st) {
             return;
         }
         case TESS_STMT_RETURN:
+            ow_check_borrow_escape(c, st->as.ret);
             ow_take(c, st->as.ret);
             return;
         case TESS_STMT_BLOCK:
             ow_block(c, st);
             return;
         case TESS_STMT_UNSAFE:
+            c->unsafe_depth++;
             ow_stmt(c, st->as.unsafe_body);
+            c->unsafe_depth--;
             return;
         default:
             return;

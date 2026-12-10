@@ -445,3 +445,36 @@ endif()
 if(NOT own_branch_out MATCHES "may have been moved")
     message(FATAL_ERROR "missing maybe-moved diagnostic:\n${own_branch_out}")
 endif()
+
+# --strict-ownership: borrows may not escape their owner.
+set(own_borrow "${own_dir}/borrow.t")
+file(WRITE "${own_borrow}"
+    "class Node { v: int; }\nclass Holder { p: *int; }\nfn main() {\n    let n = Node.new;\n    let q = &n.v;\n    let h = Holder.new;\n    h.p = q;\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet --strict-ownership "${own_borrow}"
+    RESULT_VARIABLE own_borrow_result
+    ERROR_VARIABLE own_borrow_out)
+if(own_borrow_result EQUAL 0)
+    message(FATAL_ERROR "strict ownership accepted an escaping borrow")
+endif()
+if(NOT own_borrow_out MATCHES "borrow of `n` escapes")
+    message(FATAL_ERROR "missing borrow-escape diagnostic:\n${own_borrow_out}")
+endif()
+
+# --strict-ownership: a record holding a class reference is an owner.
+set(own_record "${own_dir}/record_move.t")
+file(WRITE "${own_record}"
+    "class Node { v: int; }\nrecord Pair { n: Node; }\nfn main() {\n    let a = Node.new;\n    let p = Pair { n: a };\n    put(a.v);\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet "${own_record}"
+    RESULT_VARIABLE own_record_plain)
+if(NOT own_record_plain EQUAL 0)
+    message(FATAL_ERROR "record ownership must stay accepted without the flag")
+endif()
+execute_process(COMMAND "${TERRA}" --check --quiet --strict-ownership "${own_record}"
+    RESULT_VARIABLE own_record_result
+    ERROR_VARIABLE own_record_out)
+if(own_record_result EQUAL 0)
+    message(FATAL_ERROR "strict ownership accepted use after moving into a record")
+endif()
+if(NOT own_record_out MATCHES "use of moved value `a`")
+    message(FATAL_ERROR "missing record-move diagnostic:\n${own_record_out}")
+endif()
