@@ -2371,6 +2371,7 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                         atomic_methods[] = {
                             {"load", 0}, {"store", 1}, {"exchange", 1},
                             {"fetch_add", 1}, {"fetch_sub", 1},
+                            {"compare_exchange", 2},
                         };
                     const char *atomic_name = NULL;
                     size_t arity = 0;
@@ -2397,6 +2398,13 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                                  atomic_name, arity, arity == 1 ? "" : "s",
                                  e->as.call.arg_count);
                         report(s, e->start, e->end, msg);
+                        return false;
+                    }
+                    if (strcmp(atomic_name, "compare_exchange") == 0 &&
+                        !is_lvalue(e->as.call.args[0])) {
+                        report(s, e->as.call.args[0]->start,
+                               e->as.call.args[0]->end,
+                               "the expected value of `compare_exchange` must be a variable: it is updated on failure");
                         return false;
                     }
                 } else if (mname != NULL &&

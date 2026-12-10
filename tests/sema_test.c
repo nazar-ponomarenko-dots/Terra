@@ -536,6 +536,10 @@ static void test_atomic_builtins(void) {
           "atomic arity is checked");
     check(sema_err("fn main() { let c: atomic[int]; c.load(1); }\n"),
           "atomic load takes no argument");
+    check(sema_ok("fn main() { let c: atomic[int]; let e = 0; put(c.compare_exchange(e, 1)); }\n"),
+          "compare_exchange with a variable is accepted");
+    check(sema_err("fn main() { let c: atomic[int]; put(c.compare_exchange(0, 1)); }\n"),
+          "compare_exchange rejects a literal expected value");
 }
 
 int main(void) {

@@ -1120,6 +1120,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     const char *mname = expr->as.call.callee->as.member.name;
                     if (mname != NULL && strcmp(mname, "store") == 0)
                         return "void";
+                    if (mname != NULL && strcmp(mname, "compare_exchange") == 0)
+                        return "bool";
                     return atomic_c_type(gen, recv_atomic);
                 }
                 /* Builtin string methods have fixed C result types. */
@@ -2775,6 +2777,17 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     else if (strcmp(method, "exchange") == 0) op = "__atomic_exchange_n";
                     else if (strcmp(method, "fetch_add") == 0) op = "__atomic_fetch_add";
                     else if (strcmp(method, "fetch_sub") == 0) op = "__atomic_fetch_sub";
+                    if (op == NULL && strcmp(method, "compare_exchange") == 0) {
+                        /* Expected is an lvalue: C updates it on failure. */
+                        append_str(gen, "__atomic_compare_exchange_n(&(");
+                        c99_codegen_expr(gen, obj_expr);
+                        append_str(gen, "), &(");
+                        c99_codegen_expr(gen, expr->as.call.args[0]);
+                        append_str(gen, "), ");
+                        c99_codegen_expr(gen, expr->as.call.args[1]);
+                        append_str(gen, ", 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)");
+                        break;
+                    }
                     if (op == NULL) {
                         gen->failed = true;
                         break;

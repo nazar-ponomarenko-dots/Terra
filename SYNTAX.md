@@ -355,12 +355,18 @@ counter.fetch_add(1);     // seq_cst read-modify-write; returns the old value
 put(counter.load());      // seq_cst load
 put(counter.exchange(5));  // swap; returns the old value
 counter.fetch_sub(1);
+let expected = 0;
+if (counter.compare_exchange(expected, 10)) {
+    put("swapped");
+}
 ```
 
 - `atomic[T]` is an integer (or boolean) cell lowered to the GCC/Clang
   `__atomic_*` builtins.
 - Supported methods: `load()`, `store(v)`, `exchange(v)`, `fetch_add(v)`,
-  `fetch_sub(v)`. Compare-and-swap is not exposed yet.
+  `fetch_sub(v)` and `compare_exchange(expected, desired)`. The expected
+  value must be a variable: it is updated when the exchange fails, exactly
+  like C's `__atomic_compare_exchange_n`.
 - There is no direct synchronized access to the cell except through these
   methods; treat `atomic[T]` as opaque.
 - Combined with `parallel for`, this is the supported way to share a counter
