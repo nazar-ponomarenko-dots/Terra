@@ -10,3 +10,4 @@ compile_commands.json
 .trine/
 terra-output.txt
 build-asan/
+build-gcc/

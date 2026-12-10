@@ -33,8 +33,10 @@ jobs:
         run: cmake -S . -B build -G Ninja
       - name: Build
         run: cmake --build build
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
+      - name: Unit tests (fast)
+        run: ctest --test-dir build -L unit --output-on-failure
+      - name: Full test suite
+        run: ctest --test-dir build -j 2 --output-on-failure
 
   sanitizers:
     name: ASan + UBSan (clang)
@@ -54,4 +56,4 @@ jobs:
         env:
           ASAN_OPTIONS: halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1
-        run: ctest --test-dir build-asan --output-on-failure
+        run: ctest --test-dir build-asan -j 2 --output-on-failure

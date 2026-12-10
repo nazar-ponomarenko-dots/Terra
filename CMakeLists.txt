@@ -88,6 +88,16 @@ if(BUILD_TESTING)
     target_link_libraries(frontend_tests core m)
     add_test(NAME frontend COMMAND frontend_tests)
 
+    add_executable(ownership_tests
+        tests/ownership_test.c
+        src/engine/sema/ownership.c
+        src/engine/frontend/lexer.c
+        src/engine/frontend/ast.c
+        src/engine/frontend/parser.c
+    )
+    target_link_libraries(ownership_tests core m)
+    add_test(NAME ownership COMMAND ownership_tests)
+
     add_executable(codegen_tests
         tests/codegen_test.c
         src/engine/frontend/lexer.c
@@ -198,6 +208,23 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_verify
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
         )
+        # The affine ownership checker must accept the programs that do not
+        # deliberately alias. The ARC examples are excluded: they share and
+        # cycle objects on purpose.
+        if(NOT example MATCHES "^arc")
+            add_test(
+                NAME e2e_${test_name}_ownership
+                COMMAND ${CMAKE_COMMAND}
+                    -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                    -DCOMPILER=${CMAKE_C_COMPILER}
+                    -DSOURCE=${example_source}
+                    -DEXPECT=${example_expect}
+                    $<$<BOOL:${example_expect_len}>:-DEXPECT_LEN=${example_expect_len}>
+                    -DSTRICT_OWNERSHIP=1
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_ownership
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+            )
+        endif()
         # A couple of allocation-heavy examples also run under ASan/LSan, so a
         # leak in the generated runtime fails the suite instead of hiding.
         if(NOT MSVC AND NOT APPLE AND
@@ -215,6 +242,13 @@ if(BUILD_TESTING)
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
             )
         endif()
+        # Every variant of an example is an integration test.
+        foreach(variant "" _safe _verify _ownership _leakcheck)
+            if(TEST e2e_${test_name}${variant})
+                set_tests_properties(e2e_${test_name}${variant}
+                                     PROPERTIES LABELS integration)
+            endif()
+        endforeach()
     endforeach()
 
     # Tutorial lessons: numbered programs under examples/tutorial. Each one
@@ -254,6 +288,19 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake
     )
 
+    # Malformed input must be diagnosed, never crash the compiler.
+    add_test(NAME robustness
+        COMMAND ${CMAKE_COMMAND}
+            -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/robustness
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/robustness.cmake
+    )
+
+    # Labels let CI and developers run just one family: `ctest -L unit`.
+    set_tests_properties(core_common sema frontend codegen ownership
+                         PROPERTIES LABELS unit)
+    set_tests_properties(cli robustness PROPERTIES LABELS integration)
+
     # Freestanding objects must not pull in the hosted C runtime.
     find_program(TERRA_NM nm)
     if(UNIX AND TERRA_NM)
@@ -265,6 +312,7 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/freestanding_symbols
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/freestanding.cmake
         )
+        set_tests_properties(freestanding_symbols PROPERTIES LABELS integration)
     endif()
 
     # --safe mode: out-of-range indexing must panic at run time.

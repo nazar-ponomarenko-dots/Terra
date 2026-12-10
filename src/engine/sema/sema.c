@@ -4174,27 +4174,36 @@ static flow_env flow_widen_env(flow_env *old, flow_env *neu) {
     return out;
 }
 
+/* 128-bit intermediates keep interval arithmetic from overflowing. GCC and
+ * Clang both provide terra_wide, but ISO C does not, so the extension wrapper
+ * keeps -Wpedantic quiet; platforms without it fall back to 64 bits. */
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef __int128 terra_wide;
+#else
+typedef int64_t terra_wide;
+#endif
+
 static flow_interval flow_add_iv(flow_interval a, flow_interval b) {
     if (!a.known || !b.known) return flow_top();
-    __int128 lo = (__int128)a.lo + b.lo;
-    __int128 hi = (__int128)a.hi + b.hi;
+    terra_wide lo = (terra_wide)a.lo + b.lo;
+    terra_wide hi = (terra_wide)a.hi + b.hi;
     if (lo < INT64_MIN || hi > INT64_MAX) return flow_top();
     return flow_range((int64_t)lo, (int64_t)hi);
 }
 
 static flow_interval flow_sub_iv(flow_interval a, flow_interval b) {
     if (!a.known || !b.known) return flow_top();
-    __int128 lo = (__int128)a.lo - b.hi;
-    __int128 hi = (__int128)a.hi - b.lo;
+    terra_wide lo = (terra_wide)a.lo - b.hi;
+    terra_wide hi = (terra_wide)a.hi - b.lo;
     if (lo < INT64_MIN || hi > INT64_MAX) return flow_top();
     return flow_range((int64_t)lo, (int64_t)hi);
 }
 
 static flow_interval flow_mul_iv(flow_interval a, flow_interval b) {
     if (!a.known || !b.known) return flow_top();
-    __int128 p[4] = {( __int128)a.lo * b.lo, (__int128)a.lo * b.hi,
-                    (__int128)a.hi * b.lo, (__int128)a.hi * b.hi};
-    __int128 lo = p[0], hi = p[0];
+    terra_wide p[4] = {( terra_wide)a.lo * b.lo, (terra_wide)a.lo * b.hi,
+                    (terra_wide)a.hi * b.lo, (terra_wide)a.hi * b.hi};
+    terra_wide lo = p[0], hi = p[0];
     for (int i = 1; i < 4; i++) {
         if (p[i] < lo) lo = p[i];
         if (p[i] > hi) hi = p[i];
@@ -4206,9 +4215,9 @@ static flow_interval flow_mul_iv(flow_interval a, flow_interval b) {
 static flow_interval flow_div_iv(flow_interval a, flow_interval b) {
     if (!a.known || !b.known) return flow_top();
     if (b.lo <= 0 && b.hi >= 0) return flow_top(); /* zero is possible */
-    __int128 q[4] = {( __int128)a.lo / b.lo, (__int128)a.lo / b.hi,
-                    (__int128)a.hi / b.lo, (__int128)a.hi / b.hi};
-    __int128 lo = q[0], hi = q[0];
+    terra_wide q[4] = {( terra_wide)a.lo / b.lo, (terra_wide)a.lo / b.hi,
+                    (terra_wide)a.hi / b.lo, (terra_wide)a.hi / b.hi};
+    terra_wide lo = q[0], hi = q[0];
     for (int i = 1; i < 4; i++) {
         if (q[i] < lo) lo = q[i];
         if (q[i] > hi) hi = q[i];

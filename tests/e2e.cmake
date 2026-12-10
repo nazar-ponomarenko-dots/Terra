@@ -11,6 +11,7 @@
 # Optional variables:
 #   SAFE_MODE    - pass --safe to terra
 #   VERIFY_MODE  - pass --verify to terra
+#   STRICT_OWNERSHIP - pass --strict-ownership to terra
 #   EXPECT_PANIC - require the program to fail with a "runtime error" message
 
 foreach(var TERRA COMPILER SOURCE WORK)
@@ -36,6 +37,9 @@ if(SAFE_MODE)
 endif()
 if(VERIFY_MODE)
     list(APPEND terra_args --verify)
+endif()
+if(STRICT_OWNERSHIP)
+    list(APPEND terra_args --strict-ownership)
 endif()
 
 execute_process(

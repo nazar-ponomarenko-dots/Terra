@@ -205,6 +205,28 @@ rm -rf bin/ build/
 
 ## 🧪 Development
 
+### Testing
+
+```bash
+cmake --build build
+ctest --test-dir build --output-on-failure   # everything
+ctest --test-dir build -L unit               # lexer, parser, sema, codegen, ownership
+ctest --test-dir build -L integration        # e2e examples, CLI, robustness, freestanding
+```
+
+A sanitizer build (AddressSanitizer + UndefinedBehaviorSanitizer) is one option
+away:
+
+```bash
+cmake -S . -B build-asan -G Ninja -DTERRA_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-asan
+ctest --test-dir build-asan --output-on-failure
+```
+
+The e2e suite compiles every example in normal, `--safe`, `--verify` and
+`--strict-ownership` modes, and a subset also runs the generated C under
+ASan+UBSan+LSan.
+
 ### Code Style
 
 This project follows these coding standards:
