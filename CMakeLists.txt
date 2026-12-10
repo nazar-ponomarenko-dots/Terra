@@ -156,7 +156,8 @@ if(BUILD_TESTING)
                     future/future_functions.tf future/future_objects.tf
                     future/future_memory.tf concurrency/parallel_for
                     concurrency/atomic_counter
-                    concurrency/parallel_reduction)
+                    concurrency/parallel_reduction
+                    concurrency/shared_object)
         unset(example_expect_len)
         set(example_cflags "")
         if(example STREQUAL "concurrency/parallel_for")
@@ -167,6 +168,8 @@ if(BUILD_TESTING)
         elseif(example STREQUAL "concurrency/atomic_counter" AND OpenMP_C_FOUND)
             set(example_cflags "${OpenMP_C_FLAGS}")
         elseif(example STREQUAL "concurrency/parallel_reduction" AND OpenMP_C_FOUND)
+            set(example_cflags "${OpenMP_C_FLAGS}")
+        elseif(example STREQUAL "concurrency/shared_object" AND OpenMP_C_FOUND)
             set(example_cflags "${OpenMP_C_FLAGS}")
         endif()
         if(example STREQUAL "types/class")
@@ -238,6 +241,8 @@ if(BUILD_TESTING)
             set(example_expect "1000")
         elseif(example STREQUAL "concurrency/parallel_reduction")
             set(example_expect "499500")
+        elseif(example STREQUAL "concurrency/shared_object")
+            set(example_expect "1")
         else()
             set(example_expect "Product")
         endif()
@@ -370,6 +375,24 @@ if(BUILD_TESTING)
             -DSOURCE=${CMAKE_SOURCE_DIR}/examples/types/class.t
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake
     )
+
+    # ThreadSanitizer checks the reference-counting runtime under threads.
+    if(NOT MSVC AND NOT APPLE AND OpenMP_C_FOUND AND
+       CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+        add_test(NAME e2e_concurrency_shared_object_tsan
+            COMMAND ${CMAKE_COMMAND}
+                -DTERRA=$<TARGET_FILE:${PROJECT_NAME}>
+                -DCOMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/examples/concurrency/shared_object.t
+                -DEXPECT=1
+                "-DCFLAGS=-fsanitize=thread ${OpenMP_C_FLAGS}"
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_concurrency_shared_object_tsan
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
+        )
+        set_tests_properties(e2e_concurrency_shared_object_tsan PROPERTIES
+            ENVIRONMENT "TSAN_OPTIONS=ignore_noninstrumented_modules=1:halt_on_error=1"
+            LABELS integration)
+    endif()
 
     # Malformed input must be diagnosed, never crash the compiler.
     add_test(NAME robustness

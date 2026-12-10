@@ -2429,6 +2429,8 @@ static void append_binary_op(c99_codegen *gen, tess_binary_op op) {
 /* `#pragma omp parallel for` with optional reduction clauses, guarded so the
  * program also builds without -fopenmp. */
 static void append_openmp_pragma(c99_codegen *gen, tess_stmt *stmt) {
+    /* Threads exist from this point on: reference counts become atomic. */
+    gen->threaded = true;
     append_indent(gen);
     append_str(gen, "#ifdef _OPENMP\n");
     append_indent(gen);
@@ -5435,6 +5437,7 @@ bool c99_codegen_init(c99_codegen *gen, size_t initial_capacity) {
     gen->owned_cap = 0;
     gen->temp_counter = 0;
     gen->current_scope_body = NULL;
+    gen->threaded = false;
 
     return true;
 }
@@ -5581,6 +5584,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
      * Reference counting for owned objects (see MEMORY_MODEL.md) keeps a
      * count plus a sentinel in the alignment padding in front of each counted
      * allocation. */
+    append_fprintf(gen, "#define TERRA_ATOMIC_RC %d\n",
+                   gen->threaded ? 1 : 0);
     append_str(gen,
         "typedef union TerraAlign { long double ld; void *p; long long ll; } TerraAlign;\n"
         "typedef struct TerraRCHeader {\n"
@@ -5643,10 +5648,24 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "static TerraRCHeader* terra_rc_header(void* obj){\n"
         "    return (TerraRCHeader*)((unsigned char*)obj - TERRA_RC_OFFSET);\n"
         "}\n"
+        "#if TERRA_ATOMIC_RC\n"
+        "#define TERRA_RC_LOAD(field) __atomic_load_n(&(field), __ATOMIC_ACQUIRE)\n"
+        "#define TERRA_RC_STORE(field, value) __atomic_store_n(&(field), (value), __ATOMIC_RELEASE)\n"
+        "static int terra_rc_lock_state = 0;\n"
+        "static void terra_rc_lock(void){ while(__atomic_exchange_n(&terra_rc_lock_state, 1, __ATOMIC_ACQUIRE)){ } }\n"
+        "static void terra_rc_unlock(void){ __atomic_store_n(&terra_rc_lock_state, 0, __ATOMIC_RELEASE); }\n"
+        "#else\n"
+        "#define TERRA_RC_LOAD(field) (field)\n"
+        "#define TERRA_RC_STORE(field, value) ((field) = (value))\n"
+        "#define terra_rc_lock() ((void)0)\n"
+        "#define terra_rc_unlock() ((void)0)\n"
+        "#endif\n"
         "static bool terra_rc_is_counted(void* obj){\n"
         "    TerraRCHeader* h = terra_rc_header(obj);\n"
-        "    return h->magic == TERRA_RC_MAGIC && h->state == TERRA_RC_ALIVE &&\n"
-        "           h->count != 0 && h->count <= ((size_t)1 << 48);\n"
+        "    size_t count = TERRA_RC_LOAD(h->count);\n"
+        "    return TERRA_RC_LOAD(h->magic) == TERRA_RC_MAGIC &&\n"
+        "           TERRA_RC_LOAD(h->state) == TERRA_RC_ALIVE &&\n"
+        "           count != 0 && count <= ((size_t)1 << 48);\n"
         "}\n"
         "static TerraRCHeader* terra_rc_objects = NULL;\n"
         "static size_t terra_rc_object_count = 0;\n"
@@ -5654,21 +5673,32 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "static size_t terra_rc_mark_changed = 0;\n"
         "static void terra_collect_cycles(void);\n"
         "static void terra_rc_register(TerraRCHeader* h){\n"
+        "    terra_rc_lock();\n"
         "    h->prev = NULL;\n"
         "    h->next = terra_rc_objects;\n"
         "    if(terra_rc_objects != NULL) terra_rc_objects->prev = h;\n"
         "    terra_rc_objects = h;\n"
         "    terra_rc_object_count++;\n"
-        "    if(terra_rc_object_count > terra_rc_collect_at) terra_collect_cycles();\n"
+        "    bool need_collect = terra_rc_object_count > terra_rc_collect_at;\n"
+        "    terra_rc_unlock();\n"
+        "#if TERRA_ATOMIC_RC\n"
+        "    /* With threads running, collection waits for a quiescent point. */\n"
+        "    (void)need_collect;\n"
+        "#else\n"
+        "    if(need_collect) terra_collect_cycles();\n"
+        "#endif\n"
         "}\n"
         "static void terra_rc_unregister(TerraRCHeader* h){\n"
+        "    terra_rc_lock();\n"
         "    if(h->prev != NULL) h->prev->next = h->next;\n"
         "    else terra_rc_objects = h->next;\n"
         "    if(h->next != NULL) h->next->prev = h->prev;\n"
         "    h->next = NULL;\n"
         "    h->prev = NULL;\n"
         "    if(terra_rc_object_count > 0) terra_rc_object_count--;\n"
-        "}\n"
+        "    terra_rc_unlock();\n"
+        "}\n");
+    append_str(gen,
         "TERRA_MAYBE_UNUSED static void* terra_rc_alloc(size_t bytes, void (*deinit)(void*), void (*children)(void*, void (*)(void*))){\n"
         "    if(bytes > SIZE_MAX - TERRA_RC_OFFSET) return NULL;\n"
         "    unsigned char* base = (unsigned char*)terra_alloc(bytes + TERRA_RC_OFFSET);\n"
@@ -5689,18 +5719,31 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    return terra_rc_alloc(count * size, deinit, children);\n"
         "}\n"
         "TERRA_MAYBE_UNUSED static void* terra_rc_retain(void* obj){\n"
-        "    if(obj != NULL && terra_rc_is_counted(obj)){\n"
-        "        TerraRCHeader* h = terra_rc_header(obj);\n"
-        "        if(h->count < SIZE_MAX) h->count++;\n"
+        "    if(obj == NULL) return NULL;\n"
+        "    TerraRCHeader* h = terra_rc_header(obj);\n"
+        "    if(TERRA_RC_LOAD(h->magic) != TERRA_RC_MAGIC) return obj;\n"
+        "#if TERRA_ATOMIC_RC\n"
+        "    size_t count = TERRA_RC_LOAD(h->count);\n"
+        "    while(count != 0 && count <= ((size_t)1 << 48)){\n"
+        "        if(__atomic_compare_exchange_n(&h->count, &count, count + 1, 0,\n"
+        "                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;\n"
         "    }\n"
+        "#else\n"
+        "    if(h->count != 0 && h->count < SIZE_MAX) h->count++;\n"
+        "#endif\n"
         "    return obj;\n"
         "}\n"
         "TERRA_MAYBE_UNUSED static void terra_rc_release(void* obj){\n"
         "    if(obj == NULL || !terra_rc_is_counted(obj)) return;\n"
         "    TerraRCHeader* h = terra_rc_header(obj);\n"
+        "#if TERRA_ATOMIC_RC\n"
+        "    size_t old = __atomic_fetch_sub(&h->count, 1, __ATOMIC_ACQ_REL);\n"
+        "    if(old != 1) return;\n"
+        "#else\n"
         "    h->count--;\n"
         "    if(h->count != 0) return;\n"
-        "    h->state = TERRA_RC_DEAD;\n"
+        "#endif\n"
+        "    TERRA_RC_STORE(h->state, TERRA_RC_DEAD);\n"
         "    terra_rc_unregister(h);\n"
         "    if(h->deinit != NULL) h->deinit(obj);\n"
         "}\n"
@@ -6322,6 +6365,7 @@ static bool prepend_runtime_block(c99_codegen *gen) {
     rt.program = gen->program;
     rt.freestanding = gen->freestanding;
     rt.safe = gen->safe;
+    rt.threaded = gen->threaded;
     if (rt.freestanding) {
         bool has_class = false;
         for (size_t i = 0; i < gen->program->count; i++)

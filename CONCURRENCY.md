@@ -127,7 +127,11 @@ and inline assembly.
    value is an lvalue, updated on failure) lower to `__atomic_*` builtins.
 2. [ ] `spawn`/`join` with a pthread-based runtime and move-only captures.
 3. [ ] Channels.
-4. [ ] Atomics-aware reference counting and a stop-the-world handshake for the
-   cycle collector.
+4. [x] Atomics-aware reference counting: programs that use `parallel for`
+   emit atomic RC counters (CAS-based retain, fetch-sub release) and a
+   spinlock around the object registry. [ ] A stop-the-world handshake for
+   the cycle collector is still missing: while threads run, automatic
+   collection is disabled and `collect()` must only be called at a
+   quiescent point.
 5. [ ] Race testing: the sanitizer matrix already runs ThreadSanitizer on the
    compiler; example programs will join it once threads exist.

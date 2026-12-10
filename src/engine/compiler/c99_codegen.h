@@ -44,6 +44,7 @@ typedef struct {
     bool freestanding;
     bool safe;                 // Emit runtime-checked arithmetic and indexing
     tess_stmt *current_scope_body; // Block being generated (for escape analysis)
+    bool threaded;             // Program uses parallel loops (atomic RC)
 } c99_codegen;
 
 /**
