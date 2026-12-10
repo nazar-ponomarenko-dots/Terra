@@ -146,7 +146,10 @@ if(BUILD_TESTING)
                     basics/syntax_tour apps/nn_xor memory/arc memory/arc_cycles
                     memory/arc_records memory/arc_stack safety/compound_once
                     safety/recursion memory/arc_containers
-                    memory/arc_autocollect future/future_tour.tf)
+                    memory/arc_autocollect future/future_tour.tf
+                    future/future_values.tf future/future_control.tf
+                    future/future_functions.tf future/future_objects.tf
+                    future/future_memory.tf)
         unset(example_expect_len)
         if(example STREQUAL "types/class")
             set(example_expect "world")
@@ -201,6 +204,16 @@ if(BUILD_TESTING)
             set(example_expect "auto collect ok")
         elseif(example STREQUAL "future/future_tour.tf")
             set(example_expect "3")
+        elseif(example STREQUAL "future/future_values.tf")
+            set(example_expect "Terra!")
+        elseif(example STREQUAL "future/future_control.tf")
+            set(example_expect "control ok")
+        elseif(example STREQUAL "future/future_functions.tf")
+            set(example_expect "120")
+        elseif(example STREQUAL "future/future_objects.tf")
+            set(example_expect "4")
+        elseif(example STREQUAL "future/future_memory.tf")
+            set(example_expect "weak ok")
         else()
             set(example_expect "Product")
         endif()

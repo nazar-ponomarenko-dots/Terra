@@ -115,7 +115,8 @@ Each phase builds upon the previous one while maintaining API/ABI stability.
   result and write the parsed value through an out-pointer; legacy conversions
   remain available for compatibility.
 - Further safe-mode expression coverage and a safe-vs-unchecked benchmark are
-  follow-up hardening work. Compound assignment is not in the current grammar.
+  follow-up hardening work. Compound assignment is in the grammar and its
+  target is evaluated exactly once.
 
 ### Native C and application support (active direction)
 

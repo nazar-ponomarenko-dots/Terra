@@ -135,7 +135,7 @@ i8  i16  i32  i64
 u8  u16  u32  u64
 c_int  c_uint  c_long  c_ulong  // C ABI widths, plus their friends
 slice[i32]     // slice: pointer + length
-array[i32, 3]  // fixed-size array (form pending final confirmation)
+array[i32, 3]  // fixed-size array (normalized to i32[3] internally)
 *i32           // pointer to i32
 volatile i32   // volatile-qualified value
 ```
@@ -322,7 +322,7 @@ Memory helpers for reference-counted objects:
 
 ```t
 let w = weak(a);     // non-owning reference; does not keep `a` alive
-let s = strong(w);   // upgrade; null once the object was finalized
+let s = strong(w);   // borrow through the weak ref; null once finalized
 collect();           // reclaim unreachable reference cycles
 ```
 
@@ -489,7 +489,7 @@ what the compiler cannot prove; they do not add runtime checks.
 | `if` condition | `if (cond) { }` | `if cond { }` |
 | `for` loop | `for i in 0..n { }` | `for (init; cond; step) { }` |
 | Pointer type | `*T` | `T*` |
-| Array type | `array[T, N]` (pending) | `T[N]` |
+| Array type | `array[T, N]` | `T[N]` (normalized internally) |
 | Return type | `-> T` | `: T` |
 
 The ternary `?:` is not legacy: it is a supported alternative to the
@@ -498,12 +498,12 @@ The ternary `?:` is not legacy: it is a supported alternative to the
 ## Implementation status
 
 Audited by running each form through `terra --check` and by scanning every
-file in `examples/` (51 files) and the unit tests. Legend: ✅ implemented,
+file in `examples/` (56 files) and the unit tests. Legend: ✅ implemented,
 ⚠️ only a legacy form is implemented, ❌ not implemented.
 
 | Feature | Status | Notes |
 |---|---|---|
-| `;` statement terminator | ✅ | |
+| `;` statement terminator | ✅ | optional in `.tf`, where a newline terminates |
 | Top-level statements | ✅ | |
 | `fn main()` / `fn main() -> int` | ✅ | `main` must take no parameters |
 | `x = 5` declaration | ✅ | |
@@ -556,9 +556,9 @@ on a legacy spelling. `syntax_tour.t` exercises the whole set at once
 loops, `match`, f-strings, `unsafe fn`) and is part of the e2e suite in both
 normal and `--safe` modes.
 
-`gtk.t` is the only example that does not pass `--safe` on its own: it calls
-native C functions outside an `unsafe` block and needs GTK headers to build,
-so it is not part of the e2e suite.
+`interop/gtk.t` is the only example that does not pass `--safe` on its own: it
+calls native C functions outside an `unsafe` block and needs GTK headers to
+build, so it is not part of the e2e suite.
 
 The unit tests embed legacy syntax too (bare classes, `: T` returns, `T*`,
 `T[N]`, C-style `for`): roughly 29 such snippets in `tests/frontend_test.c`,
@@ -572,7 +572,7 @@ The unit tests embed legacy syntax too (bare classes, `: T` returns, `T*`,
 | 2 | Parameter syntax | `name: type` |
 | 3 | Return type | `-> T` |
 | 4 | Variable declaration | `x = 5` by default; `let x: T = 5` for exact types |
-| 5 | Semicolons | Required (for now) |
+| 5 | Semicolons | Required in `.t`; optional in `.tf` (a newline terminates) |
 | 6 | `if` parentheses | Preferred |
 | 7 | `else if` vs `elif` | `else if` |
 | 8 | `for` loops | `for i in 0..n`, `for x in items` |

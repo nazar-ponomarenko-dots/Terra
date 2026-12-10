@@ -32,12 +32,14 @@ prove reachability.
 
 So the guarantee Terra aims for is:
 
-> Every heap object that becomes unreachable is eventually freed, and in the
-> default mode it is freed **deterministically** at its last release.
+> Every heap object that becomes unreachable is eventually reclaimed, its
+> finalizer runs **deterministically** at the last release, and the storage is
+> returned at the latest when the program exits.
 
-Logical retention remains a program-design issue, as it does in every language.
-This limitation is stated on purpose instead of being hidden behind the word
-"safe".
+Today the storage itself is returned at exit (the region arena owns it); early
+reuse is the remaining step. Logical retention remains a program-design issue,
+as it does in every language. This limitation is stated on purpose instead of
+being hidden behind the word "safe".
 
 ## Decision summary
 
@@ -45,12 +47,12 @@ This limitation is stated on purpose instead of being hidden behind the word
 |---|----------|
 | D1 | **Values first.** `record` stays a value type with no hidden allocation. |
 | D2 | **ARC for shared heap objects.** Reference counting is inserted by the compiler for `class` instances and other heap values; no annotations are required from the user. |
-| D3 | **Deterministic destruction.** The generated `deinit` runs exactly once, when the last owning reference is released. |
-| D4 | **`weak` for cycles.** A weak reference does not keep an object alive; using it requires an explicit upgrade that may fail. The documented rule is one owning reference per cyclic graph, all back-edges weak. |
-| D5 | **Optional cycle collection.** For programs that create cycles without `weak`, an opt-in trial-deletion collector (Bacon–Rajan / ORCA style) may be enabled at build time. Default builds stay pause-free. |
-| D6 | **Escape and lifetime analysis.** Objects that do not escape their function live on the stack; retain/release pairs that analysis proves unnecessary are elided. |
-| D7 | **Optional strict mode.** A `--strict-ownership` (name provisional) mode enforces affine/borrow rules for users who want Rust-grade static proofs. It is never required for ordinary programs. |
-| D8 | **Errors vs panics.** Recoverable failures use `Result<T, E>`; panics stay fatal and non-recoverable. Out-of-memory in `--safe` stays a panic. |
+| D3 | **Deterministic finalization.** The generated `deinit` runs exactly once, when the last owning reference is released. |
+| D4 | **`weak` for cycles.** A weak reference does not keep an object alive; `strong(w)` borrows through it and returns null once the object was finalized. The documented rule is one owning reference per cyclic graph, all back-edges weak. |
+| D5 | **Automatic cycle collection.** A trial-deletion collector (Bacon–Rajan style) runs when the object registry grows past a threshold, on `collect()`, and at program exit. |
+| D6 | **Escape and lifetime analysis.** Objects that do not escape their function live on the stack; retain/release pairs that analysis proves unnecessary are elided. A prototype implements the stack placement (M3). |
+| D7 | **Optional strict mode.** `--strict-ownership` enforces affine/borrow rules for users who want static proofs. It is never required for ordinary programs. |
+| D8 | **Errors vs panics.** Recoverable failures should use `Result<T, E>` (not implemented yet); panics stay fatal and non-recoverable. Out-of-memory in `--safe` stays a panic. |
 
 The direction deliberately reuses the three candidates already listed in
 [ROADMAP.md](ROADMAP.md): generational references, linear/affine ownership and
@@ -63,11 +65,12 @@ the optional strict mode.
 |---|---|---|---|
 | Use-after-free | prevented | prevented | prevented statically |
 | Double free | prevented | prevented | prevented statically |
-| Unreachable acyclic memory | freed deterministically | freed deterministically | freed deterministically |
-| Unreachable cycles | **leak unless `weak` is used** | collected | rejected statically |
+| Unreachable acyclic memory | finalized at last release | finalized at last release | rejected statically |
+| Unreachable cycles | collected automatically | collected automatically | rejected statically |
+| Storage reuse | at program exit | at program exit | at program exit |
 | Logical leaks (still reachable) | possible | possible | possible |
 | FFI-allocated memory | caller's responsibility | caller's responsibility | caller's responsibility |
-| Destruction point | last release | last release, or collector pass | last use |
+| Finalization point | last release | last release, or collector pass | last use |
 | Runtime pauses | none | short, periodic collector passes | none |
 | User annotations | none | none | ownership/borrow annotations |
 
@@ -79,45 +82,48 @@ the same is true of everything reachable through C FFI.
 - **`record`** is copied by value. No reference count is involved. Records may
   contain owning references; copying a record retains each field, dropping it
   releases each field.
-- **`class` instances** are heap objects with a header: strong count, weak
-  count and (in the collector build) color/scratch fields. `ClassName.new`
-  allocates; the result is an owning reference.
-- **`let b = a`** keeps its current meaning of a reference copy, now with a
-  retain. A move is inferred when `a` is not used afterwards (D6), or written
-  explicitly once move syntax exists.
+- **`class` instances** are heap objects with a `TerraRCHeader` in front:
+  count, state, finalizer, children traversal, collector scratch and registry
+  links. `ClassName.new` allocates; the result is an owning reference.
+- **`let b = a`** is a reference copy with a retain. There is no move inference
+  yet; the strict ownership mode rejects the later use of `a` instead.
 - **`self`** inside a method is a borrow of the object, not an owning
   reference; it never changes the count except through field assignments.
 - **Slices** are non-owning views. A slice must not outlive its owner; the
-  escape/lifetime analysis is what enforces that (ROADMAP, "Escape/lifetime
-  analysis").
-- **Strings and containers** follow the same header, so a string is either an
-  inline slice or a refcounted buffer with a `deinit` that frees it.
+  prototype escape analysis and the strict ownership mode check the cases they
+  can prove.
+- **Strings** are arena-allocated character buffers (`const char*`), not
+  reference-counted. Class fields of array or slice type do take part in
+  counting when their elements are class references.
 
 ## Runtime sketch
 
 The generated runtime grows a small reference-counting layer:
 
 ```c
-typedef struct TerraHeader {
-    size_t strong;
-    size_t weak;
-    /* collector build only: */
-    /* uint8_t color; uint32_t scratch; */
-} TerraHeader;
+typedef struct TerraRCHeader {
+    size_t count;
+    size_t state;                        /* alive / dead */
+    void (*deinit)(void*);
+    size_t magic;
+    void (*children)(void*, void (*)(void*));
+    size_t trial, mark;                  /* collector scratch */
+    struct TerraRCHeader *next, *prev;    /* registry links */
+} TerraRCHeader;
 
 void* terra_rc_alloc(size_t bytes, void (*deinit)(void*),
                      void (*children)(void*, void (*)(void*)));
-void  terra_rc_retain(void* obj);       /* strong + 1 */
-void  terra_rc_release(void* obj);      /* strong - 1; deinit at 0 */
-void* terra_weak_upgrade(void* weak);   /* NULL if already deinitialized */
+void* terra_rc_retain(void* obj);       /* count + 1 */
+void  terra_rc_release(void* obj);      /* count - 1; deinit at 0 */
+void* terra_weak_borrow(void* weak);    /* NULL if already finalized */
 void  terra_collect_cycles(void);       /* trial-deletion cycle collection */
 ```
 
 `terra_safe_calloc` keeps its size-overflow and OOM checks and becomes the
 checked path to `terra_rc_alloc` under `--safe`.
 
-Thread-safety is an open question below: a single-threaded build can use plain
-counters, while a concurrent build needs atomics or actor-confined objects.
+Thread-safety: a single-threaded build uses plain counters; the concurrent
+design (atomics or actor confinement) is in [CONCURRENCY.md](CONCURRENCY.md).
 
 ## Implementation stages
 

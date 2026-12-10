@@ -38,9 +38,9 @@ The niche is narrow and honest: the first systems language you can stay with.
 - Keep one conventional spelling for each operation. Older spellings remain
   accepted while the language is experimental, but new examples should use the
   preferred form.
-- Keep blocks explicit with braces. Semicolons currently terminate simple
-  statements; removing them requires newline-aware parsing and a separate
-  language decision.
+- Keep blocks explicit with braces. Semicolons terminate statements; in the
+  future dialect (`.tf`) a newline terminates them too, Go-style. The full
+  dialect keeps requiring the semicolon.
 
 Preferred example:
 
@@ -93,7 +93,10 @@ labels such as “safe” or assumptions about parsing. The intended order is:
 1. Make generated code evaluate each source expression exactly once and avoid
    undefined behavior in arithmetic, conversions, indexing, and layout.
 2. Define initialization, value ownership, and lifetimes before adding managed
-   collections or concurrency.
+   collections or concurrency. Terra now has reference counting with weak
+   references, an automatic cycle collector and an optional affine ownership
+   checker; the complete ownership model is still being finished
+   ([MEMORY_MODEL.md](MEMORY_MODEL.md)).
 3. Keep native C calls, raw pointers, and inline assembly as explicit unsafe
    boundaries with documented obligations. In `--safe` mode, these operations
    must be placed in an `unsafe { ... }` block, and callers of functions or

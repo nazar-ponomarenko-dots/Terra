@@ -45,7 +45,8 @@ Hello there!
 Preferred syntax uses explicit `class` and `fn` declarations, `->` for
 function return types, and conditions without mandatory parentheses. The
 older class shorthand, `:` return types, and parenthesized conditions still
-parse for compatibility. Semicolons remain required at statement boundaries.
+parse for compatibility. Semicolons are required in `.t` files; `.tf` files
+(the future dialect) also accept a newline as the statement terminator.
 In `--safe` builds, raw pointer operations, native C calls, and inline assembly
 must appear inside an explicit `unsafe { ... }` block. These blocks mark code
 that the compiler cannot prove safe; they do not add runtime checks. A function
@@ -56,6 +57,10 @@ inside the unsafe boundary when they are indexed, sliced, or passed onward.
 Use `secure_zero(bytes)` for a `slice[u8]` when secret bytes must be erased;
 the generated runtime uses volatile stores and a compiler memory barrier
 ([example](examples/memory/secure_zero.t)).
+
+Heap objects are reference counted (`weak(x)`, `strong(w)` and `collect()` are
+builtins) and a process-lifetime arena plus automatic cycle collection reclaims
+what is left; see [MEMORY_MODEL.md](MEMORY_MODEL.md).
 
 ```tesseract
 fn max(a: int, b: int) -> int {
@@ -186,7 +191,7 @@ rm -rf bin/ build/
 | | `--target <triple>` | Cross-compile with the selected C compiler (needs a sysroot) |
 | | `--freestanding` | Emit a freestanding relocatable object (`.o`) |
 | | `--safe` | Check integer arithmetic and known sequence bounds; raw pointers, C FFI, and `asm` remain unchecked |
-| | `--verify` | Run the static interval analysis and report operations that can only fail (out-of-bounds index, division by zero, shift count) |
+| | `--verify` | Run the static interval analysis and report operations that can only fail (out-of-bounds index, division by zero, shift count, guaranteed integer overflow) |
 | | `--strict-ownership` | Check affine ownership: a class value has one owner, assignment moves it, and use after move is an error |
 | | `--fix` | Apply the first suggested source fix and exit |
 | | `--explain <code>` | Print a longer explanation for a diagnostic code (for example `--explain E1001`) |
