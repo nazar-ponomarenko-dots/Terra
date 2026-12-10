@@ -202,9 +202,11 @@ planned here because it changes codegen, IR and language semantics.
   memory barrier (GCC/Clang and MSVC) so dead-store elimination cannot remove
   secret wiping; safe mode rejects untrusted slices outside `unsafe` and traps
   on null data with nonzero length.
-- [ ] Emit C99 static assertions (negative-array-size trick) for
+- [x] Emit C99 static assertions (negative-array-size trick) for
   `sizeof(void*)` and every generated struct/record against the compiler's
-  computed layout, to catch ABI drift on other targets.
+  computed layout, to catch ABI drift on other targets. Implemented as
+  pointer/byte-size checks plus per-field alignment, struct order/non-overlap
+  and union-offset assertions for records and classes.
 - [x] Never emit a recoverable panic: `terra_panic` is `noreturn` and
   terminates via `abort()`; no `setjmp`/`longjmp`-based recovery.
 - [x] In `--safe`, lower slice indexing through a checked helper that evaluates
@@ -234,15 +236,16 @@ planned here because it changes codegen, IR and language semantics.
   functions; require an unsafe block for indexing, slicing, or passing them.
 - [ ] Emit `default: zl_panic("unreachable enum state")` in every generated
   `switch` over enums/unions.
-- [ ] Add a forced, non-overridable compiler-flag profile for `--compile`:
+- [x] Add a forced, non-overridable compiler-flag profile for `--compile`:
   `-std=c99 -fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks
   -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=3
   -fPIE -pie`, plus an opt-in debug profile with
   `-fsanitize=undefined,address,leak -fno-omit-frame-pointer`.
-- [ ] Define the concurrency story: C99 has no memory model, so shared
+- [x] Define the concurrency story: C99 has no memory model, so shared
   variables must use `__atomic_load_n`/`__atomic_store_n`/
   `__atomic_compare_exchange_n` with `__ATOMIC_SEQ_CST`; `volatile` is not a
-  synchronization primitive.
+  synchronization primitive. The resulting model is in
+  [CONCURRENCY.md](CONCURRENCY.md).
 
 ### 2. FFI isolation (Zero Trust boundary with native C)
 
@@ -272,15 +275,19 @@ planned here because it changes codegen, IR and language semantics.
   with an Internal Compiler Error instead of emitting vulnerable C.
 - [ ] Definite-assignment dataflow: prove no CFG path reads a variable in the
   `Uninit` or `Moved` state.
-- [ ] Interval/value-range analysis feeding safety proofs and turning provably
+- [x] Interval/value-range analysis feeding safety proofs and turning provably
   safe checks into tokens; make provable overflow and division-by-zero
-  compile-time errors.
+  compile-time errors. `--verify` now also rejects guaranteed signed overflow
+  (E2004) in addition to bounds (E2001), division by zero (E2002) and shifts
+  (E2003).
 - [ ] Escape/lifetime analysis: no reference to a stack local may escape via
   return, a heap/global store, or a thread.
 - [ ] Totality/exhaustiveness checking for `match`/`switch` over enums and
   tagged unions.
-- [ ] Call-graph-based stack-frame bounding with a recursion/indirect-call
-  depth guard (`++stack_depth > MAX_DEPTH -> panic`).
+- [x] Call-graph-based stack-frame bounding with a recursion/indirect-call
+  depth guard (`++stack_depth > MAX_DEPTH -> panic`). Implemented as a
+  per-call depth counter with a fixed limit (1024); per-call-graph frame
+  sizing remains future work.
 - [ ] Deterministic name mangling for all emitted C identifiers to avoid C
   keywords, reserved `_`/`__` names and standard-header macros.
 - [ ] Typed C-AST emitter in which a variable node cannot exist without an

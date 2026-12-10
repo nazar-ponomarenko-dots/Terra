@@ -4303,6 +4303,24 @@ static void flow_check_index(flow_state *f, tess_expr *e) {
     }
 }
 
+/* Every possible result of a signed operation is outside int64: this is a
+ * guaranteed overflow, not merely a possible one. */
+static bool flow_iv_overflows(terra_wide lo, terra_wide hi) {
+    return hi < (terra_wide)INT64_MIN || lo > (terra_wide)INT64_MAX;
+}
+
+static void flow_report_overflow(flow_state *f, tess_expr *e) {
+    char why[640];
+    snprintf(why, sizeof why,
+             "The operands' value ranges are known on every path and every "
+             "possible result is outside the signed 64-bit range. Signed "
+             "overflow is undefined behaviour in C, so the compiler rejects "
+             "it instead of generating code that could wrap or be "
+             "miscompiled. Narrow or guard the operands first.");
+    report_why(f->s, e->start, e->end, why,
+               "E2004: integer overflow is guaranteed here");
+}
+
 static flow_interval flow_eval(flow_state *f, tess_expr *e) {
     if (e == NULL) return flow_top();
     switch (e->kind) {
@@ -4323,10 +4341,43 @@ static flow_interval flow_eval(flow_state *f, tess_expr *e) {
             flow_interval l = flow_eval(f, e->as.binary.lhs);
             flow_interval r = flow_eval(f, e->as.binary.rhs);
             switch (e->as.binary.op) {
-                case TESS_BIN_ADD: return flow_add_iv(l, r);
-                case TESS_BIN_SUB: return flow_sub_iv(l, r);
-                case TESS_BIN_MUL: return flow_mul_iv(l, r);
+                case TESS_BIN_ADD:
+                    if (l.known && r.known &&
+                        flow_iv_overflows((terra_wide)l.lo + r.lo,
+                                          (terra_wide)l.hi + r.hi))
+                        flow_report_overflow(f, e);
+                    return flow_add_iv(l, r);
+                case TESS_BIN_SUB:
+                    if (l.known && r.known &&
+                        flow_iv_overflows((terra_wide)l.lo - r.hi,
+                                          (terra_wide)l.hi - r.lo))
+                        flow_report_overflow(f, e);
+                    return flow_sub_iv(l, r);
+                case TESS_BIN_MUL:
+                    if (l.known && r.known) {
+                        terra_wide p0 = (terra_wide)l.lo * r.lo;
+                        terra_wide p1 = (terra_wide)l.lo * r.hi;
+                        terra_wide p2 = (terra_wide)l.hi * r.lo;
+                        terra_wide p3 = (terra_wide)l.hi * r.hi;
+                        terra_wide lo = p0, hi = p0;
+                        if (p1 < lo) lo = p1; if (p1 > hi) hi = p1;
+                        if (p2 < lo) lo = p2; if (p2 > hi) hi = p2;
+                        if (p3 < lo) lo = p3; if (p3 > hi) hi = p3;
+                        if (flow_iv_overflows(lo, hi)) flow_report_overflow(f, e);
+                    }
+                    return flow_mul_iv(l, r);
                 case TESS_BIN_DIV:
+                    if (l.known && r.known && !(r.lo <= 0 && r.hi >= 0)) {
+                        terra_wide q0 = (terra_wide)l.lo / r.lo;
+                        terra_wide q1 = (terra_wide)l.lo / r.hi;
+                        terra_wide q2 = (terra_wide)l.hi / r.lo;
+                        terra_wide q3 = (terra_wide)l.hi / r.hi;
+                        terra_wide lo = q0, hi = q0;
+                        if (q1 < lo) lo = q1; if (q1 > hi) hi = q1;
+                        if (q2 < lo) lo = q2; if (q2 > hi) hi = q2;
+                        if (q3 < lo) lo = q3; if (q3 > hi) hi = q3;
+                        if (flow_iv_overflows(lo, hi)) flow_report_overflow(f, e);
+                    }
                     if (r.known && r.lo == 0 && r.hi == 0) {
                         char why[640];
                         snprintf(why, sizeof why,

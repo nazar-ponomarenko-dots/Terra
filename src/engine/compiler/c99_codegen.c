@@ -4259,45 +4259,77 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
         }
         
         case TESS_STMT_RETURN: {
-            append_indent(gen);
-            if (gen->in_function) {
-                /* Inside a fn/method body the return form follows its return
-                 * type; sema has already validated the value presence. */
-                if (gen->fn_returns_void) {
-                    append_str(gen, "return;\n");
-                } else {
-                    append_str(gen, "return ");
-                    if (stmt->as.ret) {
-                        /* A returned local owner transfers its reference.
-                         * A borrowed value (parameter, field, element) must
-                         * be retained because the caller becomes an owner. */
-                        bool ret_class = gen->fn_return_type != NULL &&
-                            is_class_name(gen, gen->fn_return_type);
-                        bool owned_local =
-                            stmt->as.ret->kind == TESS_EXPR_IDENT &&
-                            owns_live_reference(gen, stmt->as.ret->as.ident);
-                        bool retain_value = ret_class &&
-                            !expr_produces_owned(gen, stmt->as.ret) &&
-                            !owned_local;
-                        if (retain_value) append_str(gen, "terra_rc_retain(");
-                        c99_codegen_assignment_value(gen, gen->fn_return_type,
-                                                     stmt->as.ret);
-                        if (retain_value) append_str(gen, ")");
-                    } else append_str(gen, "0");
-                    append_str(gen, ";\n");
-                }
-                /* The caller owns the returned reference. */
-                return_transfer(gen, stmt->as.ret);
-                break;
-            }
             /* `main` returns int; a top-level bare `return;` is not valid C. */
-            if (stmt->as.ret == NULL) {
-                append_str(gen, "return 0;\n");
+            if (!gen->in_function) {
+                append_indent(gen);
+                if (stmt->as.ret == NULL) {
+                    append_str(gen, "return 0;\n");
+                    break;
+                }
+                append_str(gen, "return ");
+                c99_codegen_expr(gen, stmt->as.ret);
+                append_str(gen, ";\n");
                 break;
             }
-            append_str(gen, "return ");
-            c99_codegen_expr(gen, stmt->as.ret);
-            append_str(gen, ";\n");
+            /* Inside a fn/method body the return form follows its return
+             * type; sema has already validated the value presence. */
+            bool guarded = !gen->freestanding;
+            if (gen->fn_returns_void) {
+                if (guarded) {
+                    append_indent(gen);
+                    append_str(gen, "terra_leave();\n");
+                }
+                append_indent(gen);
+                append_str(gen, "return;\n");
+            } else if (guarded) {
+                /* The recursive call inside the returned expression must
+                 * happen while this frame is still counted, so evaluate the
+                 * value first, then leave, then return it. */
+                unsigned long id = gen->temp_counter++;
+                append_indent(gen);
+                append_str(gen, "{\n");
+                gen->indent_level++;
+                append_indent(gen);
+                append_return_type(gen, gen->fn_return_type);
+                append_fprintf(gen, " __terra_ret_%lu = ", id);
+                if (stmt->as.ret) {
+                    /* A returned local owner transfers its reference.
+                     * A borrowed value (parameter, field, element) must
+                     * be retained because the caller becomes an owner. */
+                    bool ret_class = gen->fn_return_type != NULL &&
+                        is_class_name(gen, gen->fn_return_type);
+                    bool owned_local =
+                        stmt->as.ret->kind == TESS_EXPR_IDENT &&
+                        owns_live_reference(gen, stmt->as.ret->as.ident);
+                    bool retain_value = ret_class &&
+                        !expr_produces_owned(gen, stmt->as.ret) &&
+                        !owned_local;
+                    if (retain_value) append_str(gen, "terra_rc_retain(");
+                    c99_codegen_assignment_value(gen, gen->fn_return_type,
+                                                 stmt->as.ret);
+                    if (retain_value) append_str(gen, ")");
+                } else {
+                    append_str(gen, "0");
+                }
+                append_str(gen, ";\n");
+                append_indent(gen);
+                append_str(gen, "terra_leave();\n");
+                append_indent(gen);
+                append_fprintf(gen, "return __terra_ret_%lu;\n", id);
+                gen->indent_level--;
+                append_indent(gen);
+                append_str(gen, "}\n");
+            } else {
+                append_indent(gen);
+                append_str(gen, "return ");
+                if (stmt->as.ret)
+                    c99_codegen_assignment_value(gen, gen->fn_return_type,
+                                                 stmt->as.ret);
+                else append_str(gen, "0");
+                append_str(gen, ";\n");
+            }
+            /* The caller owns the returned reference. */
+            return_transfer(gen, stmt->as.ret);
             break;
         }
         
@@ -4420,6 +4452,8 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
     append_str(gen, ") {\n");
     gen->indent_level++;
     append_indent(gen);
+    append_str(gen, "terra_enter();\n");
+    append_indent(gen);
     append_str(gen, "(void)self;\n");
 
     /* Track parameter types exactly like free-function parameters: method
@@ -4482,8 +4516,10 @@ static void c99_codegen_generate_method(c99_codegen *gen, tess_class *cls, tess_
         }
     }
 
+    release_all_owned(gen);
+    append_indent(gen);
+    append_str(gen, "terra_leave();\n");
     if (!ends_with_return) {
-        release_all_owned(gen);
         append_indent(gen);
         append_str(gen, method_void ? "return;\n" : "return 0;\n");
     }
@@ -4555,9 +4591,17 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
     }
     append_str(gen, ") {\n");
     gen->indent_level++;
+    if (!gen->freestanding) {
+        append_indent(gen);
+        append_str(gen, "terra_enter();\n");
+    }
     c99_codegen_body(gen, fn->as.fn.fn_body);
+    release_all_owned(gen);
+    if (!gen->freestanding) {
+        append_indent(gen);
+        append_str(gen, "terra_leave();\n");
+    }
     if (returns_void) {
-        release_all_owned(gen);
         append_indent(gen);
         append_str(gen, "return;\n");
     }
@@ -4601,6 +4645,46 @@ static void c99_codegen_generate_functions(c99_codegen *gen,
  * about records: fields keep declaration order, each field is naturally
  * aligned, struct fields do not overlap, and every union member starts at
  * offset 0. Uses the C99 negative-array-size trick (no _Static_assert yet). */
+/* Compile-time checks for the C layout assumptions the compiler makes about a
+ * generated aggregate: fields keep declaration order, each field is naturally
+ * aligned, struct fields do not overlap, and every union member starts at
+ * offset 0. `group` only makes the generated names unique. */
+static void emit_layout_asserts(c99_codegen *gen, const char *type_name,
+                                const tess_field *fields, size_t count,
+                                bool is_union, size_t group) {
+    if (gen == NULL || type_name == NULL || fields == NULL || count == 0)
+        return;
+    for (size_t j = 0; j < count; j++) {
+        const tess_field *field = &fields[j];
+        char probe[96];
+        snprintf(probe, sizeof probe, "_terra_probe_%zu_%zu", group, j);
+        if (is_union) {
+            append_fprintf(gen,
+                "typedef char terra_union_layout_%zu_%zu[offsetof(%s, %s) == 0 ? 1 : -1];\n",
+                group, j, type_name, field->name);
+        }
+        /* A named probe struct: GCC warns about a struct definition written
+         * directly inside offsetof(). The pad member name is unique so it
+         * cannot clash with the field being probed. */
+        append_fprintf(gen,
+                       "struct terra_layout_probe_%zu_%zu { char _terra_pad_%zu_%zu; ",
+                       group, j, group, j);
+        append_declarator(gen, field->type, probe);
+        append_str(gen, "; };\n");
+        append_str(gen, "typedef char terra_align_");
+        append_fprintf(gen,
+                       "%zu_%zu[offsetof(%s, %s) %% offsetof(struct terra_layout_probe_%zu_%zu, %s) == 0 ? 1 : -1];\n",
+                       group, j, type_name, field->name, group, j, probe);
+        if (!is_union && j > 0) {
+            const tess_field *prev = &fields[j - 1];
+            append_fprintf(gen,
+                "typedef char terra_order_%zu_%zu[offsetof(%s, %s) >= offsetof(%s, %s) + sizeof(((%s*)0)->%s) ? 1 : -1];\n",
+                group, j, type_name, field->name,
+                type_name, prev->name, type_name, prev->name);
+        }
+    }
+}
+
 static void c99_codegen_generate_record_layout_asserts(c99_codegen *gen,
                                                        tess_program *program) {
     if (!gen || !program) return;
@@ -4613,35 +4697,8 @@ static void c99_codegen_generate_record_layout_asserts(c99_codegen *gen,
         if (record->field_count == 0) continue;
         if (!any) append_str(gen, "/* C ABI layout assumptions */\n");
         any = true;
-        for (size_t j = 0; j < record->field_count; j++) {
-            tess_field *field = &record->fields[j];
-            char probe[96];
-            snprintf(probe, sizeof probe, "_terra_probe_%zu_%zu", i, j);
-            if (record->is_union) {
-                append_fprintf(gen,
-                    "typedef char terra_union_layout_%zu_%zu[offsetof(%s, %s) == 0 ? 1 : -1];\n",
-                    i, j, record->name, field->name);
-            }
-            /* A named probe struct: GCC warns about a struct definition
-             * written directly inside offsetof(). The pad member name is
-             * unique so it cannot clash with the field being probed. */
-            append_fprintf(gen,
-                           "struct terra_layout_probe_%zu_%zu { char _terra_pad_%zu_%zu; ",
-                           i, j, i, j);
-            append_declarator(gen, field->type, probe);
-            append_str(gen, "; };\n");
-            append_str(gen, "typedef char terra_align_");
-            append_fprintf(gen,
-                           "%zu_%zu[offsetof(%s, %s) %% offsetof(struct terra_layout_probe_%zu_%zu, %s) == 0 ? 1 : -1];\n",
-                           i, j, record->name, field->name, i, j, probe);
-            if (!record->is_union && j > 0) {
-                tess_field *prev = &record->fields[j - 1];
-                append_fprintf(gen,
-                    "typedef char terra_order_%zu_%zu[offsetof(%s, %s) >= offsetof(%s, %s) + sizeof(((%s*)0)->%s) ? 1 : -1];\n",
-                    i, j, record->name, field->name,
-                    record->name, prev->name, record->name, prev->name);
-            }
-        }
+        emit_layout_asserts(gen, record->name, record->fields,
+                            record->field_count, record->is_union, i);
     }
     if (any) append_str(gen, "\n");
 }
@@ -4916,6 +4973,16 @@ static void c99_codegen_generate_classes(c99_codegen *gen, tess_program *program
         append_str(gen, "};\n");
     }
 
+    /* The same layout assumptions apply to class structs. */
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *stmt = program->items[i];
+        if (stmt == NULL || stmt->kind != TESS_STMT_CLASS ||
+            stmt->as.class_decl == NULL) continue;
+        tess_class *cls = stmt->as.class_decl;
+        emit_layout_asserts(gen, cls->name, cls->fields, cls->field_count,
+                            false, program->count + i);
+    }
+
     c99_codegen_generate_class_deinits(gen, program);
 
     c99_codegen_generate_class_init_helpers(gen, program);
@@ -5165,6 +5232,11 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
     }
     append_str(gen, "#include <errno.h>\n#include <limits.h>\n\n");
     append_str(gen, "typedef struct { void *data; size_t len; } terra_slice;\n\n");
+    /* ABI assumptions the generated code relies on, checked at compile time. */
+    append_str(gen,
+        "typedef char terra_abi_pointer_size[sizeof(uintptr_t) == sizeof(void*) ? 1 : -1];\n"
+        "typedef char terra_abi_char_bit[CHAR_BIT == 8 ? 1 : -1];\n"
+        "typedef char terra_abi_size[sizeof(size_t) >= sizeof(uint32_t) ? 1 : -1];\n\n");
     /* Class init helpers may legitimately end up unused in a given program;
      * keep them out of -Wunused-function's way without dropping `static`. */
     append_str(gen,
@@ -5394,6 +5466,18 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED TERRA_NORETURN static void terra_panic(const char* msg){ fprintf(stderr, \"runtime error: %s\\n\", msg); abort(); }\n");
     }
+    /* Native recursion is bounded: C does not check the stack, so a runaway
+     * recursion would otherwise crash with a signal instead of a diagnostic.
+     * Every generated Terra function enters and leaves this counter. */
+    append_str(gen,
+        "#define TERRA_MAX_STACK_DEPTH 1024\n"
+        "static size_t terra_stack_depth = 0;\n"
+        "TERRA_MAYBE_UNUSED static void terra_enter(void){\n"
+        "    if(++terra_stack_depth > TERRA_MAX_STACK_DEPTH) terra_panic(\"call stack depth exceeded\");\n"
+        "}\n"
+        "TERRA_MAYBE_UNUSED static void terra_leave(void){\n"
+        "    if(terra_stack_depth > 0) terra_stack_depth--;\n"
+        "}\n");
     if (gen->runtime_used & RT_SECURE_ZERO) {
         append_str(gen,
             "TERRA_MAYBE_UNUSED static inline void terra_secure_zero(terra_slice s){\n"
@@ -6022,7 +6106,7 @@ char *c99_codegen_generate_mode(tess_program *program, bool freestanding,
     gen.program = program;
     gen.freestanding = freestanding;
     gen.safe = safe && !freestanding;
-    if (gen.safe) gen.runtime_used |= RT_PANIC;
+    if (gen.safe || !freestanding) gen.runtime_used |= RT_PANIC;
     c99_codegen_collect_modules(&gen, program);
 
     char *result = c99_codegen_run(&gen, program);

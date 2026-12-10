@@ -279,6 +279,27 @@ if(NOT verify_err MATCHES "E2001")
     message(FATAL_ERROR "--verify did not report E2001:\n${verify_err}")
 endif()
 
+# --verify also proves constant signed overflow; without it the program is
+# accepted (the runtime would just wrap or misbehave).
+set(verify_overflow "${DIAG_DIR}/verify_overflow.t")
+file(WRITE "${verify_overflow}"
+    "fn main() { let x = 9223372036854775807; put(x + 1); }\n")
+execute_process(COMMAND "${TERRA}" --check "${verify_overflow}"
+    RESULT_VARIABLE noverify_ovf_result)
+if(NOT noverify_ovf_result EQUAL 0)
+    message(FATAL_ERROR "plain --check rejected a constant overflow")
+endif()
+execute_process(COMMAND "${TERRA}" --check --verify "${verify_overflow}"
+    RESULT_VARIABLE verify_ovf_result
+    ERROR_VARIABLE verify_ovf_err)
+if(verify_ovf_result EQUAL 0)
+    message(FATAL_ERROR "--verify accepted a guaranteed overflow")
+endif()
+if(NOT verify_ovf_err MATCHES "E2004")
+    message(FATAL_ERROR "--verify did not report E2004:\n${verify_ovf_err}")
+endif()
+run_expect_ok("${TERRA}" --explain E2004)
+
 # Parse recovery reports more than one independent error.
 set(recover_source "${DIAG_DIR}/recover.t")
 file(WRITE "${recover_source}"

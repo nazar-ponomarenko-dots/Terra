@@ -112,6 +112,12 @@ static const diagnostic_doc diagnostic_docs[] = {
     {"E2003", "E2003: shift count out of range\n\n"
               "Shifting by a negative amount or by the width of the type or "
               "more is undefined behaviour in C."},
+    {"E2004", "E2004: integer overflow is guaranteed\n\n"
+              "`--verify` tracked the operands' value ranges and proved that "
+              "every possible result is outside the signed 64-bit range. "
+              "Signed overflow is undefined behaviour in C, so the compiler "
+              "rejects the operation instead of generating code that could "
+              "wrap or be optimized incorrectly."},
     {"W0001", "W0001: unused variable\n\n"
               "A local variable is declared and never read. Remove it, use "
               "it, or prefix its name with `_` to say it is intentional."},
