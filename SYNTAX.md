@@ -437,9 +437,11 @@ fn main() {
 
 - `channel[T]` is a synchronized FIFO; `send(v)` enqueues and `recv()`
   dequeues, blocking while empty.
-- `let ch: channel[T];` creates a ready channel (there is no separate
-  constructor yet).
-- The queue is unbounded and lives until program exit.
+- `let ch: channel[T];` creates an unbounded channel; `channel(n)` creates one
+  with capacity `n`, where `send` blocks while the queue is full.
+- `ch.close()` wakes every waiter: later `send` calls and `recv` on an empty
+  channel panic.
+- The channel lives until program exit.
 - Class references cannot be sent through a channel yet (the runtime cannot
   transfer their ownership); plain values, strings and records without class
   fields are fine.

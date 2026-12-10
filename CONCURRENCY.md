@@ -142,9 +142,10 @@ and inline assembly.
    released by the generated drop function). [ ] Move-only captures and
    closures: the language has no closures yet, so workers are top-level
    functions and their return values are discarded.
-3. [x] Channels: `channel[T]`, created by `let ch: channel[T];`, with
-   blocking `send`/`recv` over a mutex/condition-variable FIFO. Class
-   elements are rejected until ownership transfer is defined.
+3. [x] Channels: `channel[T]`, created by `let ch: channel[T];` (unbounded)
+   or `channel(n)` (bounded, with backpressure), with blocking `send`/`recv`,
+   `close()` and a mutex/condition-variable FIFO. Class elements are rejected
+   until ownership transfer is defined.
 4. [x] Atomics-aware reference counting and a stop-the-world handshake.
    Programs that use threads emit atomic RC counters (CAS-based retain,
    fetch-sub release), a spinlock around the object registry and a locked

@@ -1080,6 +1080,7 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     return expr_type_name(gen, expr->as.call.args[0]);
                 if (strcmp(name, "collect") == 0) return "void";
                 if (strcmp(name, "spawn") == 0) return "void*";
+                if (strcmp(name, "channel") == 0) return "void*";
                 {
                     tess_stmt *async_fn = find_fn_decl(gen, name);
                     if (async_fn != NULL && async_fn->as.fn.is_async)
@@ -1136,7 +1137,8 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     gen, expr->as.call.callee->as.member.object);
                 if (recv_channel != NULL) {
                     const char *mname = expr->as.call.callee->as.member.name;
-                    if (mname != NULL && strcmp(mname, "send") == 0)
+                    if (mname != NULL &&
+                        (strcmp(mname, "send") == 0 || strcmp(mname, "close") == 0))
                         return "void";
                     const char *elem = channel_element_type(recv_channel);
                     return elem != NULL ? tess_type_to_c(elem) : "int64_t";
@@ -2920,6 +2922,11 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                         append_str(gen, "TERRA_CHANNEL_RECV(");
                         c99_codegen_expr(gen, obj_expr);
                         append_fprintf(gen, ", %s)", elem_c);
+                    } else if (strcmp(method, "close") == 0 &&
+                               expr->as.call.arg_count == 0) {
+                        append_str(gen, "terra_channel_close(");
+                        c99_codegen_expr(gen, obj_expr);
+                        append_str(gen, ")");
                     } else {
                         gen->failed = true;
                     }
@@ -3382,6 +3389,12 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 /* Borrow through a weak reference: NULL once it is gone. The
                  * destination retains it if it takes ownership. */
                 append_str(gen, "terra_weak_borrow");
+            } else if (call_name != NULL && strcmp(call_name, "channel") == 0 &&
+                       expr->as.call.arg_count == 1) {
+                append_str(gen, "terra_channel_new((size_t)(");
+                c99_codegen_expr(gen, expr->as.call.args[0]);
+                append_str(gen, "))");
+                break;
             } else if (call_name != NULL && expr->as.call.arg_count == 0 &&
                        strcmp(call_name, "collect") == 0) {
                 append_str(gen, "terra_collect_cycles()");
@@ -3743,7 +3756,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     gen->threaded = true;
                     append_str(gen, "void* ");
                     append_ident(gen, name);
-                    append_str(gen, " = terra_channel_new();\n");
+                    append_str(gen, " = terra_channel_new(0);\n");
                     mark_declared_var(gen, name);
                     record_var_class(gen, name, dtype);
                     break;
@@ -4178,7 +4191,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         record_var_class(gen, stmt->as.assign.target->as.ident,
                                          stmt->as.assign.declared_type);
                     if (stmt->as.assign.declared_type != NULL &&
-                        strncmp(stmt->as.assign.declared_type, "atomic[", 7) == 0)
+                        (strncmp(stmt->as.assign.declared_type, "atomic[", 7) == 0 ||
+                         strncmp(stmt->as.assign.declared_type, "channel[", 8) == 0))
                         record_var_class(gen, stmt->as.assign.target->as.ident,
                                          stmt->as.assign.declared_type);
                     else if (stmt->as.assign.declared_type != NULL &&
@@ -6416,14 +6430,18 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "}\n"
             "#define TERRA_AWAIT(task, type) (*(type*)terra_task_get((task), sizeof(type)))\n"
             "typedef struct TerraChannelNode { struct TerraChannelNode* next; size_t size; unsigned char data[]; } TerraChannelNode;\n"
-            "typedef struct TerraChannel { pthread_mutex_t lock; pthread_cond_t cond; TerraChannelNode* head; TerraChannelNode* tail; } TerraChannel;\n"
-            "TERRA_MAYBE_UNUSED static void* terra_channel_new(void){\n"
+            "typedef struct TerraChannel { pthread_mutex_t lock; pthread_cond_t not_empty; pthread_cond_t not_full; TerraChannelNode* head; TerraChannelNode* tail; size_t capacity; size_t count; int closed; } TerraChannel;\n"
+            "TERRA_MAYBE_UNUSED static void* terra_channel_new(size_t capacity){\n"
             "    TerraChannel* ch = (TerraChannel*)terra_alloc(sizeof *ch);\n"
             "    if(ch == NULL) return NULL;\n"
             "    pthread_mutex_init(&ch->lock, NULL);\n"
-            "    pthread_cond_init(&ch->cond, NULL);\n"
+            "    pthread_cond_init(&ch->not_empty, NULL);\n"
+            "    pthread_cond_init(&ch->not_full, NULL);\n"
             "    ch->head = NULL;\n"
             "    ch->tail = NULL;\n"
+            "    ch->capacity = capacity;\n"
+            "    ch->count = 0;\n"
+            "    ch->closed = 0;\n"
             "    return ch;\n"
             "}\n"
             "TERRA_MAYBE_UNUSED static void terra_channel_send(void* raw, void* value, size_t size){\n"
@@ -6434,25 +6452,40 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    node->size = size;\n"
             "    memcpy(node->data, value, size);\n"
             "    pthread_mutex_lock(&ch->lock);\n"
+            "    while(ch->capacity != 0 && ch->count >= ch->capacity && !ch->closed)\n"
+            "        pthread_cond_wait(&ch->not_full, &ch->lock);\n"
+            "    if(ch->closed){ pthread_mutex_unlock(&ch->lock); terra_panic(\"send on closed channel\"); }\n"
             "    if(ch->tail != NULL) ch->tail->next = node; else ch->head = node;\n"
             "    ch->tail = node;\n"
-            "    pthread_cond_signal(&ch->cond);\n"
+            "    ch->count++;\n"
+            "    pthread_cond_signal(&ch->not_empty);\n"
             "    pthread_mutex_unlock(&ch->lock);\n"
             "}\n"
             "TERRA_MAYBE_UNUSED static void* terra_channel_recv(void* raw, size_t size){\n"
             "    TerraChannel* ch = (TerraChannel*)raw;\n"
             "    pthread_mutex_lock(&ch->lock);\n"
-            "    while(ch->head == NULL) pthread_cond_wait(&ch->cond, &ch->lock);\n"
+            "    while(ch->head == NULL && !ch->closed) pthread_cond_wait(&ch->not_empty, &ch->lock);\n"
+            "    if(ch->head == NULL){ pthread_mutex_unlock(&ch->lock); terra_panic(\"receive on closed channel\"); }\n"
             "    TerraChannelNode* node = ch->head;\n"
             "    ch->head = node->next;\n"
             "    if(ch->head == NULL) ch->tail = NULL;\n"
+            "    ch->count--;\n"
+            "    pthread_cond_signal(&ch->not_full);\n"
             "    pthread_mutex_unlock(&ch->lock);\n"
             "    void* out = terra_alloc(size == 0 ? 1 : size);\n"
             "    if(out == NULL) return NULL;\n"
             "    memcpy(out, node->data, size < node->size ? size : node->size);\n"
             "    return out;\n"
             "}\n"
-            "#define TERRA_CHANNEL_RECV(ch, type) (*(type*)terra_channel_recv((ch), sizeof(type)))\n");
+            "#define TERRA_CHANNEL_RECV(ch, type) (*(type*)terra_channel_recv((ch), sizeof(type)))\n"
+            "TERRA_MAYBE_UNUSED static void terra_channel_close(void* raw){\n"
+            "    TerraChannel* ch = (TerraChannel*)raw;\n"
+            "    pthread_mutex_lock(&ch->lock);\n"
+            "    ch->closed = 1;\n"
+            "    pthread_cond_broadcast(&ch->not_empty);\n"
+            "    pthread_cond_broadcast(&ch->not_full);\n"
+            "    pthread_mutex_unlock(&ch->lock);\n"
+            "}\n");
     }
     append_str(gen, "\n");
     append_str(gen,

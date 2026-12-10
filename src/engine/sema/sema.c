@@ -1229,6 +1229,7 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                     }
                     if (strcmp(name, "collect") == 0) return TYPE_NULL;
                     if (strcmp(name, "spawn") == 0) return TYPE_POINTER;
+                    if (strcmp(name, "channel") == 0) return TYPE_POINTER;
                     if (strcmp(name, "wait") == 0) return TYPE_NULL;
                 }
             } else if (e->as.call.callee != NULL &&
@@ -2470,11 +2471,12 @@ static bool check_expr(tess_sema *s, tess_expr *e) {
                         return false;
                     }
                     size_t arity = strcmp(mname, "send") == 0 ? 1
-                        : strcmp(mname, "recv") == 0 ? 0 : SIZE_MAX;
+                        : (strcmp(mname, "recv") == 0 ||
+                           strcmp(mname, "close") == 0) ? 0 : SIZE_MAX;
                     if (arity == SIZE_MAX) {
                         char msg[256];
                         snprintf(msg, sizeof msg,
-                                 "channel has no method `%s` (use send or recv)",
+                                 "channel has no method `%s` (use send, recv or close)",
                                  mname);
                         report(s, callee->start, callee->end, msg);
                         return false;
@@ -5103,7 +5105,8 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
         scope_define(s.scope, "strong", SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
         scope_define(s.scope, "collect", SYM_BUILTIN, TYPE_NULL, NULL, 0, false) &&
         scope_define(s.scope, "spawn",  SYM_BUILTIN, TYPE_NULL, NULL, 1, true) &&
-        scope_define(s.scope, "wait",   SYM_BUILTIN, TYPE_NULL, NULL, 1, false);
+        scope_define(s.scope, "wait",   SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
+        scope_define(s.scope, "channel", SYM_BUILTIN, TYPE_POINTER, NULL, 1, false);
 
     /* Built-in native modules available for `import`. */
     const char *native_modules[] = {"math", "c", "std", "libc"};
