@@ -3326,6 +3326,31 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                        "parallel loops are unchecked in `--safe`; put them inside `unsafe { ... }`");
                 return false;
             }
+            if (st->as.for_stmt.reduction_count > 0) {
+                if (!st->as.for_stmt.parallel) {
+                    report(s, st->start, st->end,
+                           "a reduction clause is only valid on a parallel loop");
+                    return false;
+                }
+                for (size_t i = 0; i < st->as.for_stmt.reduction_count; i++) {
+                    const char *name = st->as.for_stmt.reduction_vars[i];
+                    sym_entry *sym = scope_lookup(s->scope, name);
+                    if (sym == NULL || sym->kind != SYM_VAR) {
+                        char msg[256];
+                        snprintf(msg, sizeof msg,
+                                 "reduction variable `%s` is not declared", name);
+                        report(s, st->start, st->end, msg);
+                        return false;
+                    }
+                    if (sym->type != TYPE_INT && sym->type != TYPE_FLOAT) {
+                        char msg[256];
+                        snprintf(msg, sizeof msg,
+                                 "reduction variable `%s` must be numeric", name);
+                        report(s, st->start, st->end, msg);
+                        return false;
+                    }
+                }
+            }
             if (st->as.for_stmt.foreach) {
                 if (!check_expr(s, st->as.for_stmt.iterable)) return false;
                 const char *iter_type =

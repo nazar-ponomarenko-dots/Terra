@@ -212,6 +212,10 @@ parallel for i in 0..n {
 parallel for (i = 0; i < n; i += 1) {
     out[i] = work(i);
 }
+
+parallel for i in 0..n reduction(+: total) {
+    total += i;
+}
 ```
 
 - Lowers to `#pragma omp parallel for` (guarded by `#ifdef _OPENMP`), so the
@@ -225,6 +229,10 @@ parallel for (i = 0; i < n; i += 1) {
   iterations is a data race. Each iteration must touch its own data.
 - In `--safe` a parallel loop is an unchecked boundary and must be inside
   `unsafe { ... }`.
+- `reduction(+: total, count)` (operators `+ - * & | ^`) gives every thread a
+  private copy and combines them at the end, so accumulation needs no atomic
+  and no manual synchronization. The variables must be declared outside the
+  loop and be numeric.
 - `parallel` is contextual: it is only special directly before `for`, so it
   remains usable as an ordinary identifier.
 

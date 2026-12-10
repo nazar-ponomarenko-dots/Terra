@@ -23,8 +23,10 @@ loop-invariant bound, constant step). The body runs in several threads:
 - `--safe` treats the loop as an unchecked boundary and requires
   `unsafe { ... }`.
 
-Reductions (`reduction(+: total)`), scheduling clauses and `omp` functions are
-future work.
+Reductions are supported: `parallel for ... reduction(+: total, count)` with
+`+ - * & | ^` gives each thread a private copy that OpenMP combines at the
+end. Scheduling clauses (`schedule(dynamic)`) and `omp` functions are future
+work.
 
 ## Async (design)
 

@@ -1414,6 +1414,56 @@ static tess_expr *synthetic_binary(tess_parser *p, tess_binary_op op,
  *   for x in items     -> foreach node (handled by sema and codegen)
  * The upper bound of a range is bound to a temporary so it is evaluated
  * exactly once. */
+/* Optional `reduction(+: total, count)` clause of a parallel loop. */
+static bool parse_reduction_clause(tess_parser *p, tess_vec *vars,
+                                   tess_vec *ops) {
+    if (p->cur.kind != TESS_TOK_IDENT || !token_is_word(p, p->cur, "reduction"))
+        return true;
+    advance(p);
+    if (!expect(p, TESS_TOK_LPAREN, "`(` after `reduction`")) return false;
+    for (;;) {
+        tess_binary_op op;
+        switch (p->cur.kind) {
+            case TESS_TOK_PLUS: op = TESS_BIN_ADD; break;
+            case TESS_TOK_MINUS: op = TESS_BIN_SUB; break;
+            case TESS_TOK_STAR: op = TESS_BIN_MUL; break;
+            case TESS_TOK_AMP: op = TESS_BIN_BIT_AND; break;
+            case TESS_TOK_PIPE: op = TESS_BIN_BIT_OR; break;
+            case TESS_TOK_CARET: op = TESS_BIN_BIT_XOR; break;
+            default:
+                fail_at(p, "expected a reduction operator (+ - * & | ^)",
+                        p->cur.start, p->cur.end);
+                return false;
+        }
+        advance(p);
+        if (!expect(p, TESS_TOK_COLON, "`:` after the reduction operator"))
+            return false;
+        for (;;) {
+            if (p->cur.kind != TESS_TOK_IDENT) {
+                fail_at(p, "expected a variable in the reduction clause",
+                        p->cur.start, p->cur.end);
+                return false;
+            }
+            char *name = copy_ident(p, p->cur);
+            if (name == NULL) return false;
+            advance(p);
+            int op_value = (int)op;
+            if (!vec_push(p, vars, sizeof name, &name) ||
+                !vec_push(p, ops, sizeof op_value, &op_value))
+                return false;
+            if (p->cur.kind == TESS_TOK_COMMA) { advance(p); continue; }
+            break;
+        }
+        if (p->cur.kind == TESS_TOK_RPAREN) { advance(p); return true; }
+        if (p->cur.kind != TESS_TOK_COMMA) {
+            fail_at(p, "expected `,` or `)` in the reduction clause",
+                    p->cur.start, p->cur.end);
+            return false;
+        }
+        advance(p);
+    }
+}
+
 static tess_stmt *parse_for_in(tess_parser *p, uint32_t start) {
     if (p->cur.kind != TESS_TOK_IDENT) {
         fail_at(p, "expected a loop variable after `for`", p->cur.start,
@@ -1439,6 +1489,9 @@ static tess_stmt *parse_for_in(tess_parser *p, uint32_t start) {
         advance(p);
         tess_expr *last = parse_expr(p);
         if (last == NULL) return NULL;
+        tess_vec reduction_vars = {0}, reduction_ops = {0};
+        if (!parse_reduction_clause(p, &reduction_vars, &reduction_ops))
+            return NULL;
         tess_stmt *body = parse_statement(p);
         if (body == NULL) return NULL;
 
@@ -1488,6 +1541,9 @@ static tess_stmt *parse_for_in(tess_parser *p, uint32_t start) {
         loop->as.for_stmt.condition = cond;
         loop->as.for_stmt.step = step;
         loop->as.for_stmt.body = body;
+        loop->as.for_stmt.reduction_vars = reduction_vars.items;
+        loop->as.for_stmt.reduction_ops = reduction_ops.items;
+        loop->as.for_stmt.reduction_count = reduction_vars.count;
 
         tess_vec items = {0};
         if (!vec_push(p, &items, sizeof end_decl, &end_decl) ||
@@ -1736,6 +1792,9 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         }
         if (!expect(p, TESS_TOK_RPAREN, "`)` after the for clauses"))
             return NULL;
+        tess_vec reduction_vars = {0}, reduction_ops = {0};
+        if (!parse_reduction_clause(p, &reduction_vars, &reduction_ops))
+            return NULL;
         tess_stmt *body = parse_statement(p);
         if (body == NULL) return NULL;
 
@@ -1746,6 +1805,9 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         stmt->as.for_stmt.step = step;
         stmt->as.for_stmt.body = body;
         stmt->as.for_stmt.parallel = parallel;
+        stmt->as.for_stmt.reduction_vars = reduction_vars.items;
+        stmt->as.for_stmt.reduction_ops = reduction_ops.items;
+        stmt->as.for_stmt.reduction_count = reduction_vars.count;
         return stmt;
     }
     if (p->cur.kind == TESS_TOK_KW_RETURN) {

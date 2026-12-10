@@ -2426,6 +2426,31 @@ static void append_binary_op(c99_codegen *gen, tess_binary_op op) {
     }
 }
 
+/* `#pragma omp parallel for` with optional reduction clauses, guarded so the
+ * program also builds without -fopenmp. */
+static void append_openmp_pragma(c99_codegen *gen, tess_stmt *stmt) {
+    append_indent(gen);
+    append_str(gen, "#ifdef _OPENMP\n");
+    append_indent(gen);
+    append_str(gen, "#pragma omp parallel for");
+    for (size_t i = 0; i < stmt->as.for_stmt.reduction_count; i++) {
+        const char *op;
+        switch ((tess_binary_op)stmt->as.for_stmt.reduction_ops[i]) {
+            case TESS_BIN_SUB: op = "-"; break;
+            case TESS_BIN_MUL: op = "*"; break;
+            case TESS_BIN_BIT_AND: op = "&"; break;
+            case TESS_BIN_BIT_OR: op = "|"; break;
+            case TESS_BIN_BIT_XOR: op = "^"; break;
+            default: op = "+"; break;
+        }
+        append_fprintf(gen, " reduction(%s:%s)", op,
+                       stmt->as.for_stmt.reduction_vars[i]);
+    }
+    append_str(gen, "\n");
+    append_indent(gen);
+    append_str(gen, "#endif\n");
+}
+
 static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
     if (!gen || !expr) return;
     
@@ -4319,14 +4344,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 snprintf(value_type, sizeof value_type, "%s%s", element_c,
                          elem_class ? "*" : "");
                 if (fixed) {
-                    if (stmt->as.for_stmt.parallel) {
-                        append_indent(gen);
-                        append_str(gen, "#ifdef _OPENMP\n");
-                        append_indent(gen);
-                        append_str(gen, "#pragma omp parallel for\n");
-                        append_indent(gen);
-                        append_str(gen, "#endif\n");
-                    }
+                    if (stmt->as.for_stmt.parallel)
+                        append_openmp_pragma(gen, stmt);
                     append_indent(gen);
                     append_str(gen, "for (size_t __for_i = 0; __for_i < ");
                     append_sequence_length(gen, iterable);
@@ -4346,14 +4365,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     c99_codegen_expr(gen, iterable);
                     append_str(gen, ";\n");
                     append_indent(gen);
-                    if (stmt->as.for_stmt.parallel) {
-                        append_indent(gen);
-                        append_str(gen, "#ifdef _OPENMP\n");
-                        append_indent(gen);
-                        append_str(gen, "#pragma omp parallel for\n");
-                        append_indent(gen);
-                        append_str(gen, "#endif\n");
-                    }
+                    if (stmt->as.for_stmt.parallel)
+                        append_openmp_pragma(gen, stmt);
                     append_str(gen, "for (size_t __for_i = 0; __for_i < __for_seq.len; __for_i++) {\n");
                     gen->indent_level++;
                     append_indent(gen);
@@ -4404,12 +4417,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     break;
                 }
                 const char *name = init->as.assign.target->as.ident;
-                append_indent(gen);
-                append_str(gen, "#ifdef _OPENMP\n");
-                append_indent(gen);
-                append_str(gen, "#pragma omp parallel for\n");
-                append_indent(gen);
-                append_str(gen, "#endif\n");
+                append_openmp_pragma(gen, stmt);
                 append_indent(gen);
                 append_str(gen, "for (");
                 if (init->as.assign.declared_type != NULL) {

@@ -130,6 +130,9 @@ struct tess_stmt {
             bool parallel;       /* parallel for: lowered to OpenMP */
             char *foreach_var;
             tess_expr *iterable;
+            char **reduction_vars; /* reduction(+: total, ...) targets */
+            int *reduction_ops;    /* tess_binary_op per target, as int */
+            size_t reduction_count;
         } for_stmt;
         struct {
             char *library;

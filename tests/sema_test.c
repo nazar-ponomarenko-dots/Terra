@@ -540,6 +540,12 @@ static void test_atomic_builtins(void) {
           "compare_exchange with a variable is accepted");
     check(sema_err("fn main() { let c: atomic[int]; put(c.compare_exchange(0, 1)); }\n"),
           "compare_exchange rejects a literal expected value");
+    check(sema_ok("fn main() { let total = 0; unsafe { parallel for i in 0..4 reduction(+: total) { total += i; } } put(total); }\n"),
+          "a reduction on a parallel loop is accepted");
+    check(sema_err("fn main() { let total = 0; for i in 0..4 reduction(+: total) { total += i; } }\n"),
+          "a reduction outside a parallel loop is rejected");
+    check(sema_err("fn main() { unsafe { parallel for i in 0..4 reduction(+: missing) { put(i); } } }\n"),
+          "a reduction on an undeclared variable is rejected");
 }
 
 int main(void) {
