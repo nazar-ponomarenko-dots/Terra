@@ -525,3 +525,31 @@ endif()
 if(NOT own_nested_out MATCHES "borrow of `n` escapes")
     message(FATAL_ERROR "missing nested borrow diagnostic:\n${own_nested_out}")
 endif()
+
+# parallel for: accepted in the full dialect, an unchecked boundary in --safe.
+set(parallel_src "${DIAG_DIR}/parallel.t")
+file(WRITE "${parallel_src}"
+    "fn main() {\n    parallel for i in 0..3 { put(i); }\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet "${parallel_src}"
+    RESULT_VARIABLE parallel_result)
+if(NOT parallel_result EQUAL 0)
+    message(FATAL_ERROR "parallel for was rejected without --safe")
+endif()
+execute_process(COMMAND "${TERRA}" --check --quiet --safe "${parallel_src}"
+    RESULT_VARIABLE parallel_safe_result
+    ERROR_VARIABLE parallel_safe_err)
+if(parallel_safe_result EQUAL 0)
+    message(FATAL_ERROR "--safe accepted a parallel loop outside unsafe")
+endif()
+if(NOT parallel_safe_err MATCHES "parallel loops are unchecked")
+    message(FATAL_ERROR "missing parallel safety diagnostic:\n${parallel_safe_err}")
+endif()
+set(parallel_unsafe "${DIAG_DIR}/parallel_unsafe.t")
+file(WRITE "${parallel_unsafe}"
+    "fn main() {\n    unsafe {\n        parallel for i in 0..3 { put(i); }\n    }\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet --safe "${parallel_unsafe}"
+    RESULT_VARIABLE parallel_unsafe_result
+    ERROR_VARIABLE parallel_unsafe_err)
+if(NOT parallel_unsafe_result EQUAL 0)
+    message(FATAL_ERROR "--safe rejected parallel inside unsafe:\n${parallel_unsafe_err}")
+endif()

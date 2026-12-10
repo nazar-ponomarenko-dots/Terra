@@ -1,8 +1,56 @@
 # Terra Concurrency Model
 
-Status: **design, not implemented.** There is no thread or atomics support in
-the language yet. This document defines the direction so that later work does
-not invent incompatible rules. It is referenced from [ROADMAP.md](ROADMAP.md).
+Status: **partly implemented.** `parallel for` is available and lowers to
+OpenMP; atomics, threads, channels and async are not implemented.
+This document defines the direction so that later work does not invent
+incompatible rules. It is referenced from [ROADMAP.md](ROADMAP.md).
+
+## Data parallelism (implemented)
+
+`parallel for` over a range or a fixed array/slice lowers to
+`#pragma omp parallel for`. The pragma is guarded by `#ifdef _OPENMP`, so the
+program builds and runs serially when `-fopenmp` is absent, and `terra
+--compile` adds `-fopenmp` automatically when the generated code contains the
+pragma.
+
+The loop must be canonical for OpenMP (integer induction variable,
+loop-invariant bound, constant step). The body runs in several threads:
+- iterations must not write shared data unless it is atomic or disjoint (each
+  iteration writing its own element is the supported pattern);
+- `break`/`continue` are rejected by the OpenMP compiler;
+- variables declared outside the loop are shared by default, so accumulation
+  into one variable is a data race;
+- `--safe` treats the loop as an unchecked boundary and requires
+  `unsafe { ... }`.
+
+Reductions (`reduction(+: total)`), scheduling clauses and `omp` functions are
+future work.
+
+## Async (design)
+
+Asynchronous functions need a runtime and a lowering strategy. The planned
+shape:
+
+```t
+async fn fetch(url: str) -> str { ... }
+
+fn main() {
+    let task = fetch("https://example.com");
+    let body = await task;
+    put(body);
+}
+```
+
+- `async fn` returns a task handle; `await` suspends until it finishes.
+- First implementation: tasks run on a thread pool, so `await` is a join and
+  `async` is a scheduling annotation, not a state machine. This is simple and
+  correct but does not give single-threaded concurrency.
+- Later: lower `async fn` to a coroutine/state machine and run many tasks on
+  one thread with an event loop (epoll/kqueue), which is what scales for I/O.
+- Cancellation, timeouts and error propagation are part of the task type
+  (`Task[T, E]`), not of `await`.
+- Async code follows the same ownership rules: a task owns its captures
+  (move-only), and `await` consumes the task handle.
 
 ## The problem
 

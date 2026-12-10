@@ -127,6 +127,7 @@ struct tess_stmt {
             tess_expr *step;
             tess_stmt *body;
             bool foreach;        /* for x in items */
+            bool parallel;       /* parallel for: lowered to OpenMP */
             char *foreach_var;
             tess_expr *iterable;
         } for_stmt;

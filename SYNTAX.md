@@ -46,20 +46,20 @@ The future dialect (`Tesseract Future`) is for the shortest explicit form:
 
 ```t
 Point {
-    x: int;
-    y: int;
+    x: int
+    y: int
 }
 
 add(a: int, b: int) -> int {
-    return a + b;
+    return a + b
 }
 
 main() {
-    p: Point = Point.new;
-    p.x = 1;
-    p.y = 2;
-    total: int = add(p.x, p.y);
-    put(total);
+    p: Point = Point.new
+    p.x = 1
+    p.y = 2
+    total: int = add(p.x, p.y)
+    put(total)
 }
 ```
 
@@ -200,6 +200,32 @@ for x in items { }       // iterate over an array, slice or string
 - The C-style header `for (init; cond; step) { }` remains accepted for
   compatibility.
 - Iterating a string yields one-character strings, byte by byte.
+
+### `parallel for`
+
+```t
+parallel for i in 0..n {
+    out[i] = work(i);
+}
+
+parallel for (i = 0; i < n; i += 1) {
+    out[i] = work(i);
+}
+```
+
+- Lowers to `#pragma omp parallel for` (guarded by `#ifdef _OPENMP`), so the
+  program still builds and runs serially without `-fopenmp`.
+- `terra --compile` adds `-fopenmp` automatically when the generated code uses
+  it.
+- The loop must be canonical for OpenMP: an integer induction variable, a
+  loop-invariant bound and a constant step. `break` and `continue` are not
+  allowed inside a parallel loop.
+- Iterations run concurrently: writing the same variable from several
+  iterations is a data race. Each iteration must touch its own data.
+- In `--safe` a parallel loop is an unchecked boundary and must be inside
+  `unsafe { ... }`.
+- `parallel` is contextual: it is only special directly before `for`, so it
+  remains usable as an ordinary identifier.
 
 ### `match`
 

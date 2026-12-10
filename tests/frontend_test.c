@@ -342,6 +342,32 @@ static void test_future_semicolon_insertion(void) {
     if (full != NULL) tess_program_free(full);
 }
 
+static void test_parallel_for(void) {
+    const char *src =
+        "fn main() {\n"
+        "    parallel for (i = 0; i < 3; i += 1) { put(i); }\n"
+        "}\n";
+    tess_program *program = parse_ok("parallel.t", src);
+    if (program != NULL) {
+        tess_stmt *fn = stmt_at(program, 0, "parallel fn");
+        tess_stmt *body = fn != NULL ? fn->as.fn.fn_body : NULL;
+        check(body != NULL && body->kind == TESS_STMT_BLOCK &&
+              body->as.block.count == 1,
+              "parallel for is one statement");
+        if (body != NULL && body->kind == TESS_STMT_BLOCK &&
+            body->as.block.count == 1) {
+            tess_stmt *loop = body->as.block.items[0];
+            check(loop->kind == TESS_STMT_FOR && loop->as.for_stmt.parallel,
+                  "parallel for sets the parallel flag");
+        }
+        tess_program_free(program);
+    }
+
+    /* `parallel` stays usable as an ordinary identifier. */
+    program = parse_ok("notparallel.t", "let parallel = 3;\nput(parallel);\n");
+    if (program != NULL) tess_program_free(program);
+}
+
 int main(void) {
     test_lexer();
     test_hello();
@@ -354,6 +380,7 @@ int main(void) {
     test_hex_binary_shift();
     test_deep_nesting();
     test_future_semicolon_insertion();
+    test_parallel_for();
     if (failures != 0) {
         fprintf(stderr, "%d frontend failure(s)\n", failures);
         return 1;

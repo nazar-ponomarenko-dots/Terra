@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(terra VERSION 0.1.0 LANGUAGES C)
 
+# Used by the `parallel for` example; the language construct works without it
+# (the pragma is skipped), the example is only run when the compiler can link
+# the OpenMP runtime.
+find_package(OpenMP QUIET)
+
 # Set C standard
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -149,8 +154,15 @@ if(BUILD_TESTING)
                     memory/arc_autocollect future/future_tour.tf
                     future/future_values.tf future/future_control.tf
                     future/future_functions.tf future/future_objects.tf
-                    future/future_memory.tf)
+                    future/future_memory.tf concurrency/parallel_for)
         unset(example_expect_len)
+        set(example_cflags "")
+        if(example STREQUAL "concurrency/parallel_for")
+            if(NOT OpenMP_C_FOUND)
+                continue()
+            endif()
+            set(example_cflags "${OpenMP_C_FLAGS}")
+        endif()
         if(example STREQUAL "types/class")
             set(example_expect "world")
         elseif(example STREQUAL "basics/hello_world")
@@ -214,6 +226,8 @@ if(BUILD_TESTING)
             set(example_expect "4")
         elseif(example STREQUAL "future/future_memory.tf")
             set(example_expect "weak ok")
+        elseif(example STREQUAL "concurrency/parallel_for")
+            set(example_expect "148")
         else()
             set(example_expect "Product")
         endif()
@@ -231,6 +245,7 @@ if(BUILD_TESTING)
                 -DSOURCE=${example_source}
                 -DEXPECT=${example_expect}
                 $<$<BOOL:${example_expect_len}>:-DEXPECT_LEN=${example_expect_len}>
+                "-DCFLAGS=${example_cflags}"
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
         )
@@ -244,6 +259,7 @@ if(BUILD_TESTING)
                 -DEXPECT=${example_expect}
                 $<$<BOOL:${example_expect_len}>:-DEXPECT_LEN=${example_expect_len}>
                 -DSAFE_MODE=1
+                "-DCFLAGS=${example_cflags}"
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_safe
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
         )
@@ -257,6 +273,7 @@ if(BUILD_TESTING)
                 -DEXPECT=${example_expect}
                 $<$<BOOL:${example_expect_len}>:-DEXPECT_LEN=${example_expect_len}>
                 -DVERIFY_MODE=1
+                "-DCFLAGS=${example_cflags}"
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_verify
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
         )
@@ -273,6 +290,7 @@ if(BUILD_TESTING)
                     -DEXPECT=${example_expect}
                     $<$<BOOL:${example_expect_len}>:-DEXPECT_LEN=${example_expect_len}>
                     -DSTRICT_OWNERSHIP=1
+                    "-DCFLAGS=${example_cflags}"
                     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/e2e_${test_name}_ownership
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.cmake
             )

@@ -793,6 +793,10 @@ let value = channel.recv().await;
 
 #### 📋 Deliverables
 
+- [x] Data parallelism: `parallel for` lowering to OpenMP (`#pragma omp
+      parallel for`), with `-fopenmp` added automatically by `--compile`.
+      The wider model (atomics, threads, async) is designed in
+      [CONCURRENCY.md](CONCURRENCY.md).
 - [ ] Thread pool implementation
 - [ ] Task scheduler for work-stealing
 - [ ] Async/await compiler support

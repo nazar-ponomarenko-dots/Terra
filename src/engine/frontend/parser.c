@@ -1672,11 +1672,28 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         stmt->as.while_stmt.body = body;
         return stmt;
     }
+    bool parallel = false;
+    /* `parallel` is contextual, so it stays usable as an ordinary name. */
+    if (p->cur.kind == TESS_TOK_IDENT && token_is_word(p, p->cur, "parallel") &&
+        p->next.kind == TESS_TOK_KW_FOR) {
+        parallel = true;
+        advance(p);
+    }
     if (p->cur.kind == TESS_TOK_KW_FOR) {
         uint32_t start = (uint32_t)p->cur.start;
         advance(p);
         if (p->cur.kind != TESS_TOK_LPAREN) {
-            return parse_for_in(p, start);
+            tess_stmt *loop = parse_for_in(p, start);
+            /* A range loop is wrapped in a block holding the range end and
+             * the loop itself; mark the loop, not the block. */
+            if (loop != NULL && loop->kind == TESS_STMT_FOR) {
+                loop->as.for_stmt.parallel = parallel;
+            } else if (loop != NULL && loop->kind == TESS_STMT_BLOCK) {
+                for (size_t i = 0; i < loop->as.block.count; i++)
+                    if (loop->as.block.items[i]->kind == TESS_STMT_FOR)
+                        loop->as.block.items[i]->as.for_stmt.parallel = parallel;
+            }
+            return loop;
         }
         if (!expect(p, TESS_TOK_LPAREN, "`(` after `for`")) return NULL;
 
@@ -1727,6 +1744,7 @@ static tess_stmt *parse_statement_impl(tess_parser *p) {    if (p->cur.kind == T
         stmt->as.for_stmt.condition = condition;
         stmt->as.for_stmt.step = step;
         stmt->as.for_stmt.body = body;
+        stmt->as.for_stmt.parallel = parallel;
         return stmt;
     }
     if (p->cur.kind == TESS_TOK_KW_RETURN) {

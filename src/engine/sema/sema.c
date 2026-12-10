@@ -3250,6 +3250,12 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
         }
 
         case TESS_STMT_FOR: {
+            if (st->as.for_stmt.parallel && s->safe_mode &&
+                s->unsafe_depth == 0) {
+                report(s, st->start, st->end,
+                       "parallel loops are unchecked in `--safe`; put them inside `unsafe { ... }`");
+                return false;
+            }
             if (st->as.for_stmt.foreach) {
                 if (!check_expr(s, st->as.for_stmt.iterable)) return false;
                 const char *iter_type =

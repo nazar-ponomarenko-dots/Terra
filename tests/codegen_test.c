@@ -653,6 +653,32 @@ static void test_record_layout_assertions(void) {
     }
 }
 
+static void test_parallel_for_codegen(void) {
+    const char *src =
+        "fn main() {\n"
+        "    let a: array[int, 4] = [0, 0, 0, 0];\n"
+        "    parallel for (i = 0; i < 4; i += 1) { a[i] = i; }\n"
+        "}\n";
+    tess_program *program = parse("parallel.t", src);
+    check(program != NULL, "parallel program parses");
+    if (program != NULL) {
+        check(tess_sema_check(program, src, strlen(src), "parallel.t"),
+              "parallel program passes sema");
+        char *code = c99_codegen_generate(program);
+        check(code != NULL, "parallel program generates");
+        if (code != NULL) {
+            check(strstr(code, "#pragma omp parallel for") != NULL,
+                  "parallel for emits an OpenMP pragma");
+            check(strstr(code, "#ifdef _OPENMP") != NULL,
+                  "the OpenMP pragma is guarded so serial builds still work");
+            check(strstr(code, "for (int64_t i = 0; i < 4; i += 1)") != NULL,
+                  "the parallel loop is canonical (no outer condition parens)");
+            free(code);
+        }
+        tess_program_free(program);
+    }
+}
+
 int main(void) {
     test_basic_generation();
     test_put_string_variable();
@@ -675,6 +701,7 @@ int main(void) {
     test_safe_negation_codegen();
     test_reference_counting_codegen();
     test_stack_allocation_codegen();
+    test_parallel_for_codegen();
     test_record_layout_assertions();
 
     if (failures != 0) {

@@ -163,8 +163,14 @@ static bool compile_generated_program(const char *code, const char *output,
     size_t hardening_count = freestanding
         ? 0
         : sizeof hardening_flags / sizeof hardening_flags[0];
+    /* Generated code using `parallel for` embeds `#pragma omp`; the compile
+     * driver then needs the OpenMP runtime and flags. Without -fopenmp the
+     * pragma is skipped by its `#ifdef _OPENMP` guard and code stays serial. */
+    bool needs_openmp = !freestanding && code != NULL &&
+                        strstr(code, "#pragma omp") != NULL;
     size_t extra_options = (target_triple != NULL ? 2u : 0u) +
-                           (freestanding ? 3u : 0u) + hardening_count;
+                           (freestanding ? 3u : 0u) + hardening_count +
+                           (needs_openmp ? 1u : 0u);
     size_t cflag_count = 0;
     if (cflags != NULL) {
         const char *q = cflags;
@@ -221,6 +227,7 @@ static bool compile_generated_program(const char *code, const char *output,
         for (size_t i = 0; i < hardening_count; i++)
             args[n++] = (char *)hardening_flags[i];
     }
+    if (needs_openmp) args[n++] = "-fopenmp";
     if (freestanding) {
         args[n++] = "-c";
         args[n++] = "-ffreestanding";

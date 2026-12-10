@@ -2351,6 +2351,31 @@ static const char *module_resolve(c99_codegen *gen, const char *alias) {
 /**
  * @brief Generate C99 code for an expression
  */
+/* C spelling of a binary operator, including its surrounding spaces. */
+static void append_binary_op(c99_codegen *gen, tess_binary_op op) {
+    switch (op) {
+        case TESS_BIN_OR: append_str(gen, " || "); break;
+        case TESS_BIN_AND: append_str(gen, " && "); break;
+        case TESS_BIN_BIT_OR: append_str(gen, " | "); break;
+        case TESS_BIN_BIT_XOR: append_str(gen, " ^ "); break;
+        case TESS_BIN_BIT_AND: append_str(gen, " & "); break;
+        case TESS_BIN_EQ: append_str(gen, " == "); break;
+        case TESS_BIN_NE: append_str(gen, " != "); break;
+        case TESS_BIN_LT: append_str(gen, " < "); break;
+        case TESS_BIN_LE: append_str(gen, " <= "); break;
+        case TESS_BIN_GT: append_str(gen, " > "); break;
+        case TESS_BIN_GE: append_str(gen, " >= "); break;
+        case TESS_BIN_ADD: append_str(gen, " + "); break;
+        case TESS_BIN_SUB: append_str(gen, " - "); break;
+        case TESS_BIN_MUL: append_str(gen, " * "); break;
+        case TESS_BIN_DIV: append_str(gen, " / "); break;
+        case TESS_BIN_MOD: append_str(gen, " % "); break;
+        case TESS_BIN_SHL: append_str(gen, " << "); break;
+        case TESS_BIN_SHR: append_str(gen, " >> "); break;
+        default: append_str(gen, " /* unknown operator */ "); break;
+    }
+}
+
 static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
     if (!gen || !expr) return;
     
@@ -3178,28 +3203,7 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
              * (e.g. `a / (b + c)`). */
             append_str(gen, "(");
             c99_codegen_expr(gen, expr->as.binary.lhs);
-
-            switch (expr->as.binary.op) {
-                case TESS_BIN_OR: append_str(gen, " || "); break;
-                case TESS_BIN_AND: append_str(gen, " && "); break;
-                case TESS_BIN_BIT_OR: append_str(gen, " | "); break;
-                case TESS_BIN_BIT_XOR: append_str(gen, " ^ "); break;
-                case TESS_BIN_BIT_AND: append_str(gen, " & "); break;
-                case TESS_BIN_EQ: append_str(gen, " == "); break;
-                case TESS_BIN_NE: append_str(gen, " != "); break;
-                case TESS_BIN_LT: append_str(gen, " < "); break;
-                case TESS_BIN_LE: append_str(gen, " <= "); break;
-                case TESS_BIN_GT: append_str(gen, " > "); break;
-                case TESS_BIN_GE: append_str(gen, " >= "); break;
-                case TESS_BIN_ADD: append_str(gen, " + "); break;
-                case TESS_BIN_SUB: append_str(gen, " - "); break;
-                case TESS_BIN_MUL: append_str(gen, " * "); break;
-                case TESS_BIN_DIV: append_str(gen, " / "); break;
-                case TESS_BIN_MOD: append_str(gen, " % "); break;
-                case TESS_BIN_SHL: append_str(gen, " << "); break;
-                case TESS_BIN_SHR: append_str(gen, " >> "); break;
-            }
-            
+            append_binary_op(gen, expr->as.binary.op);
             c99_codegen_expr(gen, expr->as.binary.rhs);
             append_str(gen, ")");
             break;
@@ -4180,6 +4184,12 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 var_snapshot saved = snapshot_vars(gen);
                 char value_type[160];
                 if (expr_is_string_like(gen, iterable)) {
+                    if (stmt->as.for_stmt.parallel) {
+                        /* The byte loop is pointer-based, not canonical. */
+                        free_var_snapshot(saved);
+                        gen->failed = true;
+                        break;
+                    }
                     /* Strings iterate by byte: each element is a one-character
                      * string backed by a per-iteration stack buffer. */
                     append_indent(gen);
@@ -4216,6 +4226,14 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 snprintf(value_type, sizeof value_type, "%s%s", element_c,
                          elem_class ? "*" : "");
                 if (fixed) {
+                    if (stmt->as.for_stmt.parallel) {
+                        append_indent(gen);
+                        append_str(gen, "#ifdef _OPENMP\n");
+                        append_indent(gen);
+                        append_str(gen, "#pragma omp parallel for\n");
+                        append_indent(gen);
+                        append_str(gen, "#endif\n");
+                    }
                     append_indent(gen);
                     append_str(gen, "for (size_t __for_i = 0; __for_i < ");
                     append_sequence_length(gen, iterable);
@@ -4235,6 +4253,14 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     c99_codegen_expr(gen, iterable);
                     append_str(gen, ";\n");
                     append_indent(gen);
+                    if (stmt->as.for_stmt.parallel) {
+                        append_indent(gen);
+                        append_str(gen, "#ifdef _OPENMP\n");
+                        append_indent(gen);
+                        append_str(gen, "#pragma omp parallel for\n");
+                        append_indent(gen);
+                        append_str(gen, "#endif\n");
+                    }
                     append_str(gen, "for (size_t __for_i = 0; __for_i < __for_seq.len; __for_i++) {\n");
                     gen->indent_level++;
                     append_indent(gen);
@@ -4270,6 +4296,93 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             append_indent(gen);
             append_str(gen, "{\n");
             gen->indent_level++;
+            if (stmt->as.for_stmt.parallel) {
+                /* OpenMP needs the canonical `for (init; cond; incr)` form, so
+                 * the initializer is emitted inside the loop header. */
+                tess_stmt *init = stmt->as.for_stmt.init;
+                if (gen->freestanding || init == NULL ||
+                    init->kind != TESS_STMT_ASSIGN ||
+                    init->as.assign.compound ||
+                    init->as.assign.target == NULL ||
+                    init->as.assign.target->kind != TESS_EXPR_IDENT ||
+                    init->as.assign.value == NULL) {
+                    free_var_snapshot(saved);
+                    gen->failed = true;
+                    break;
+                }
+                const char *name = init->as.assign.target->as.ident;
+                append_indent(gen);
+                append_str(gen, "#ifdef _OPENMP\n");
+                append_indent(gen);
+                append_str(gen, "#pragma omp parallel for\n");
+                append_indent(gen);
+                append_str(gen, "#endif\n");
+                append_indent(gen);
+                append_str(gen, "for (");
+                if (init->as.assign.declared_type != NULL) {
+                    append_declarator(gen, init->as.assign.declared_type, name);
+                } else if (!is_declared_var(gen, name)) {
+                    append_fprintf(gen, "%s ",
+                                   expr_type_name(gen, init->as.assign.value));
+                    append_ident(gen, name);
+                } else {
+                    append_ident(gen, name);
+                }
+                append_str(gen, " = ");
+                c99_codegen_expr(gen, init->as.assign.value);
+                append_str(gen, "; ");
+                if (stmt->as.for_stmt.condition == NULL) {
+                    append_str(gen, "true");
+                } else if (stmt->as.for_stmt.condition->kind == TESS_EXPR_BINARY) {
+                    /* GCC's OpenMP canonical form rejects `(i < n)`. */
+                    tess_expr *cond = stmt->as.for_stmt.condition;
+                    c99_codegen_expr(gen, cond->as.binary.lhs);
+                    append_binary_op(gen, cond->as.binary.op);
+                    c99_codegen_expr(gen, cond->as.binary.rhs);
+                } else {
+                    c99_codegen_expr(gen, stmt->as.for_stmt.condition);
+                }
+                append_str(gen, "; ");
+                tess_expr *step = stmt->as.for_stmt.step;
+                bool canonical_step = false;
+                if (step != NULL && step->kind == TESS_EXPR_ASSIGN &&
+                    step->as.assign.target != NULL &&
+                    step->as.assign.target->kind == TESS_EXPR_IDENT &&
+                    step->as.assign.value != NULL &&
+                    step->as.assign.value->kind == TESS_EXPR_BINARY) {
+                    tess_expr *bin = step->as.assign.value;
+                    canonical_step = bin->as.binary.lhs != NULL &&
+                        bin->as.binary.lhs->kind == TESS_EXPR_IDENT &&
+                        strcmp(bin->as.binary.lhs->as.ident, name) == 0 &&
+                        (bin->as.binary.op == TESS_BIN_ADD ||
+                         bin->as.binary.op == TESS_BIN_SUB);
+                    if (canonical_step) {
+                        append_ident(gen, name);
+                        append_str(gen, bin->as.binary.op == TESS_BIN_ADD
+                                            ? " += " : " -= ");
+                        c99_codegen_expr(gen, bin->as.binary.rhs);
+                    }
+                }
+                if (!canonical_step) {
+                    if (step != NULL) c99_codegen_expr(gen, step);
+                }
+                append_str(gen, ") {\n");
+                gen->indent_level++;
+                mark_declared_var(gen, name);
+                c99_codegen_body(gen, stmt->as.for_stmt.body);
+                release_owned_since(gen, saved_owned);
+                gen->owned_count = saved_owned;
+                gen->declared_count = saved_declared;
+                restore_vars(gen, saved);
+                free_var_snapshot(saved);
+                gen->indent_level--;
+                append_indent(gen);
+                append_str(gen, "}\n");
+                gen->indent_level--;
+                append_indent(gen);
+                append_str(gen, "}\n");
+                break;
+            }
             if (stmt->as.for_stmt.init != NULL &&
                 stmt->as.for_stmt.init->kind != TESS_STMT_EMPTY) {
                 c99_codegen_stmt(gen, stmt->as.for_stmt.init);
