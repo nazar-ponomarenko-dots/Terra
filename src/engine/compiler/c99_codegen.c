@@ -2480,6 +2480,13 @@ static void append_binary_op(c99_codegen *gen, tess_binary_op op) {
     }
 }
 
+/* Poll the stop-the-world request from a thread that participates in it. */
+static void append_safepoint(c99_codegen *gen) {
+    if (!gen->uses_spawn) return;
+    append_indent(gen);
+    append_str(gen, "terra_safepoint();\n");
+}
+
 /* `#pragma omp parallel for` with optional reduction clauses, guarded so the
  * program also builds without -fopenmp. */
 static void append_openmp_pragma(c99_codegen *gen, tess_stmt *stmt) {
@@ -4407,6 +4414,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             append_condition(gen, stmt->as.while_stmt.cond);
             append_str(gen, " {\n");
             gen->indent_level++;
+            append_safepoint(gen);
             c99_codegen_body(gen, stmt->as.while_stmt.body);
             release_owned_since(gen, saved_owned);
             gen->owned_count = saved_owned;
@@ -4451,6 +4459,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     append_indent(gen);
                     append_str(gen, "for (; __for_p != NULL && *__for_p != '\\0'; __for_p++) {\n");
                     gen->indent_level++;
+                    append_safepoint(gen);
                     append_indent(gen);
                     append_str(gen, "char __for_ch[2] = { *__for_p, '\\0' };\n");
                     append_indent(gen);
@@ -4482,6 +4491,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     append_sequence_length(gen, iterable);
                     append_str(gen, "; __for_i++) {\n");
                     gen->indent_level++;
+                    append_safepoint(gen);
                     append_indent(gen);
                     append_declarator(gen, element, stmt->as.for_stmt.foreach_var);
                     append_str(gen, " = ");
@@ -4500,6 +4510,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         append_openmp_pragma(gen, stmt);
                     append_str(gen, "for (size_t __for_i = 0; __for_i < __for_seq.len; __for_i++) {\n");
                     gen->indent_level++;
+                    append_safepoint(gen);
                     append_indent(gen);
                     append_declarator(gen, element, stmt->as.for_stmt.foreach_var);
                     append_fprintf(gen, " = ((%s*)__for_seq.data)[__for_i];\n",
@@ -4630,6 +4641,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 c99_codegen_expr(gen, stmt->as.for_stmt.step);
             append_str(gen, ") {\n");
             gen->indent_level++;
+            append_safepoint(gen);
             c99_codegen_body(gen, stmt->as.for_stmt.body);
             gen->declared_count = saved_declared;
             restore_vars(gen, saved);
@@ -5239,7 +5251,10 @@ static void c99_codegen_generate_functions(c99_codegen *gen,
     gen->spawn_next_id = 0;
     for (size_t i = 0; i < program->count && !gen->failed; i++)
         spawn_walk_stmt(gen, program->items[i]);
-    if (gen->spawn_next_id > 0) append_str(gen, "\n");
+    if (gen->spawn_next_id > 0) {
+        gen->uses_spawn = true;
+        append_str(gen, "\n");
+    }
     for (size_t i = 0; i < program->count; i++) {
         tess_stmt *stmt = program->items[i];
         if (stmt && stmt->kind == TESS_STMT_FN && !stmt->as.fn.external)
@@ -5923,9 +5938,15 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "#if defined(__GNUC__) || defined(__clang__)\n"
         "#define TERRA_MAYBE_UNUSED __attribute__((unused))\n"
         "#define TERRA_NORETURN __attribute__((noreturn))\n"
+        "#define TERRA_THREAD_LOCAL __thread\n"
         "#else\n"
         "#define TERRA_MAYBE_UNUSED\n"
         "#define TERRA_NORETURN\n"
+        "#if defined(_MSC_VER)\n"
+        "#define TERRA_THREAD_LOCAL __declspec(thread)\n"
+        "#else\n"
+        "#define TERRA_THREAD_LOCAL\n"
+        "#endif\n"
         "#endif\n\n");
     /* Terra region arena: every Terra-owned heap allocation (class instances
      * and runtime strings) is served from here and released in one pass at
@@ -5936,6 +5957,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
      * allocation. */
     append_fprintf(gen, "#define TERRA_ATOMIC_RC %d\n",
                    gen->threaded ? 1 : 0);
+    append_fprintf(gen, "#define TERRA_HAS_STW %d\n",
+                   gen->uses_spawn ? 1 : 0);
     append_str(gen,
         "typedef union TerraAlign { long double ld; void *p; long long ll; } TerraAlign;\n"
         "typedef struct TerraRCHeader {\n"
@@ -6007,7 +6030,70 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
     if (gen->uses_spawn) {
         append_str(gen,
             "#include <pthread.h>\n"
+            "#include <time.h>\n"
             "TERRA_NORETURN static void terra_panic(const char* msg);\n"
+            "/* Stop-the-world handshake for the cycle collector: spawned threads\n"
+            " * park at safepoints while a collection is in progress. */\n"
+            "static int terra_stw_requested = 0;\n"
+            "static size_t terra_thread_count = 0;\n"
+            "static size_t terra_threads_parked = 0;\n"
+            "static pthread_mutex_t terra_stw_mutex = PTHREAD_MUTEX_INITIALIZER;\n"
+            "static pthread_cond_t terra_stw_cond = PTHREAD_COND_INITIALIZER;\n"
+            "TERRA_THREAD_LOCAL static int terra_thread_participant = 0;\n"
+            "static void terra_thread_register(void){\n"
+            "    pthread_mutex_lock(&terra_stw_mutex);\n"
+            "    terra_thread_count++;\n"
+            "    terra_thread_participant = 1;\n"
+            "    pthread_mutex_unlock(&terra_stw_mutex);\n"
+            "}\n"
+            "static void terra_thread_unregister(void){\n"
+            "    pthread_mutex_lock(&terra_stw_mutex);\n"
+            "    terra_thread_participant = 0;\n"
+            "    if(terra_thread_count > 0) terra_thread_count--;\n"
+            "    pthread_cond_broadcast(&terra_stw_cond);\n"
+            "    pthread_mutex_unlock(&terra_stw_mutex);\n"
+            "}\n"
+            "TERRA_MAYBE_UNUSED static void terra_safepoint(void){\n"
+            "    if(!terra_thread_participant) return;\n"
+            "    if(__atomic_load_n(&terra_stw_requested, __ATOMIC_ACQUIRE) == 0) return;\n"
+            "    pthread_mutex_lock(&terra_stw_mutex);\n"
+            "    terra_threads_parked++;\n"
+            "    pthread_cond_broadcast(&terra_stw_cond);\n"
+            "    while(__atomic_load_n(&terra_stw_requested, __ATOMIC_ACQUIRE) != 0)\n"
+            "        pthread_cond_wait(&terra_stw_cond, &terra_stw_mutex);\n"
+            "    terra_threads_parked--;\n"
+            "    pthread_mutex_unlock(&terra_stw_mutex);\n"
+            "}\n"
+            "/* Best effort: give up after a short deadline so a thread blocked in\n"
+            " * I/O cannot deadlock the collector. */\n"
+            "static bool terra_stw_begin(void){\n"
+            "    __atomic_store_n(&terra_stw_requested, 1, __ATOMIC_RELEASE);\n"
+            "    struct timespec deadline;\n"
+            "    clock_gettime(CLOCK_REALTIME, &deadline);\n"
+            "    deadline.tv_nsec += 100 * 1000 * 1000;\n"
+            "    if(deadline.tv_nsec >= 1000000000){ deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }\n"
+            "    pthread_mutex_lock(&terra_stw_mutex);\n"
+            "    bool ok = false;\n"
+            "    size_t expected = terra_thread_count - (terra_thread_participant ? 1 : 0);\n"
+            "    while(terra_threads_parked < expected){\n"
+            "        if(pthread_cond_timedwait(&terra_stw_cond, &terra_stw_mutex, &deadline) != 0) break;\n"
+            "    }\n"
+            "    ok = terra_threads_parked >= expected;\n"
+            "    if(!ok){\n"
+            "        __atomic_store_n(&terra_stw_requested, 0, __ATOMIC_RELEASE);\n"
+            "        pthread_cond_broadcast(&terra_stw_cond);\n"
+            "    }\n"
+            "    pthread_mutex_unlock(&terra_stw_mutex);\n"
+            "    return ok;\n"
+            "}\n"
+            "static void terra_stw_end(void){\n"
+            "    pthread_mutex_lock(&terra_stw_mutex);\n"
+            "    __atomic_store_n(&terra_stw_requested, 0, __ATOMIC_RELEASE);\n"
+            "    pthread_cond_broadcast(&terra_stw_cond);\n"
+            "    pthread_mutex_unlock(&terra_stw_mutex);\n"
+            "}\n"
+            );
+        append_str(gen,
             "typedef struct TerraThread {\n"
             "    pthread_t id;\n"
             "    void* args;\n"
@@ -6016,8 +6102,10 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "} TerraThread;\n"
             "static void* terra_thread_main(void* raw){\n"
             "    TerraThread* t = (TerraThread*)raw;\n"
+            "    terra_thread_register();\n"
             "    t->run(t->args);\n"
             "    if(t->drop != NULL) t->drop(t->args);\n"
+            "    terra_thread_unregister();\n"
             "    return NULL;\n"
             "}\n"
             "TERRA_MAYBE_UNUSED static void* terra_spawn(void (*run)(void*), void (*drop)(void*), void* args, size_t size){\n"
@@ -6224,6 +6312,11 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         " * is referenced from outside, so everything reachable from it is live.\n"
         " * The rest are unreachable cycles: finalize them once and unregister. */\n"
         "TERRA_MAYBE_UNUSED static void terra_collect_cycles(void){\n"
+        "#if TERRA_HAS_STW\n"
+        "    /* Spawned threads exist: stop them at safepoints first. If one\n"
+        "     * cannot park in time, skip this pass instead of racing. */\n"
+        "    if(!terra_stw_begin()) return;\n"
+        "#endif\n"
         "    TerraRCHeader* h;\n"
         "    for(h = terra_rc_objects; h != NULL; h = h->next){ h->trial = h->count; h->mark = 0; }\n"
         "    for(h = terra_rc_objects; h != NULL; h = h->next)\n"
@@ -6255,6 +6348,9 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    terra_rc_object_count = 0;\n"
         "    for(h = terra_rc_objects; h != NULL; h = h->next) terra_rc_object_count++;\n"
         "    terra_rc_collect_at = terra_rc_object_count * 2 + 64;\n"
+        "#if TERRA_HAS_STW\n"
+        "    terra_stw_end();\n"
+        "#endif\n"
         "}\n\n");
     if (gen->runtime_used & RT_PUT_INT) {
         append_str(gen,
@@ -6281,11 +6377,6 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
      * Every generated Terra function enters and leaves this counter. */
     append_str(gen,
         "#define TERRA_MAX_STACK_DEPTH 1024\n"
-        "#if defined(_MSC_VER)\n"
-        "#define TERRA_THREAD_LOCAL __declspec(thread)\n"
-        "#else\n"
-        "#define TERRA_THREAD_LOCAL __thread\n"
-        "#endif\n"
         "TERRA_THREAD_LOCAL static size_t terra_stack_depth = 0;\n"
         "TERRA_MAYBE_UNUSED static void terra_enter(void){\n"
         "    if(++terra_stack_depth > TERRA_MAX_STACK_DEPTH) terra_panic(\"call stack depth exceeded\");\n"

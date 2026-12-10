@@ -138,11 +138,16 @@ and inline assembly.
 3. [x] Channels: `channel[T]`, created by `let ch: channel[T];`, with
    blocking `send`/`recv` over a mutex/condition-variable FIFO. Class
    elements are rejected until ownership transfer is defined.
-4. [x] Atomics-aware reference counting: programs that use `parallel for`
-   emit atomic RC counters (CAS-based retain, fetch-sub release) and a
-   spinlock around the object registry. [ ] A stop-the-world handshake for
-   the cycle collector is still missing: while threads run, automatic
-   collection is disabled and `collect()` must only be called at a
-   quiescent point.
-5. [ ] Race testing: the sanitizer matrix already runs ThreadSanitizer on the
-   compiler; example programs will join it once threads exist.
+4. [x] Atomics-aware reference counting and a stop-the-world handshake.
+   Programs that use threads emit atomic RC counters (CAS-based retain,
+   fetch-sub release), a spinlock around the object registry and a locked
+   arena. Spawned threads register with the collector, poll a safepoint flag
+   at loop iterations and function entry, and park while a collection runs.
+   The handshake is best effort: if a thread does not park within 100 ms
+   (for example it is blocked in I/O) the pass is skipped instead of racing.
+   OpenMP workers are not participants, so `collect()` must not be called
+   from inside a parallel region; automatic collection stays disabled while
+   threads exist.
+5. [x] Race testing: ThreadSanitizer e2e variants cover a shared object
+   across OpenMP threads, `spawn`/`wait`, channels and the stop-the-world
+   collector (plus the compiler itself in the sanitizer build).

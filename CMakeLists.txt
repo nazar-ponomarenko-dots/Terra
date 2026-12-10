@@ -159,7 +159,8 @@ if(BUILD_TESTING)
                     concurrency/parallel_reduction
                     concurrency/shared_object
                     concurrency/parallel_sections
-                    concurrency/spawn_join concurrency/channel)
+                    concurrency/spawn_join concurrency/channel
+                    concurrency/stw_collect)
         unset(example_expect_len)
         set(example_cflags "")
         if(example STREQUAL "concurrency/parallel_for")
@@ -176,7 +177,8 @@ if(BUILD_TESTING)
         elseif(example STREQUAL "concurrency/parallel_sections" AND OpenMP_C_FOUND)
             set(example_cflags "${OpenMP_C_FLAGS}")
         elseif(example STREQUAL "concurrency/spawn_join" OR
-               example STREQUAL "concurrency/channel")
+               example STREQUAL "concurrency/channel" OR
+               example STREQUAL "concurrency/stw_collect")
             set(example_cflags "-pthread")
         endif()
         if(example STREQUAL "types/class")
@@ -256,6 +258,8 @@ if(BUILD_TESTING)
             set(example_expect "1000")
         elseif(example STREQUAL "concurrency/channel")
             set(example_expect "4950")
+        elseif(example STREQUAL "concurrency/stw_collect")
+            set(example_expect "200000")
         else()
             set(example_expect "Product")
         endif()
@@ -391,11 +395,13 @@ if(BUILD_TESTING)
 
     # ThreadSanitizer checks the spawn/join and channel runtimes.
     if(NOT MSVC AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-        foreach(tsan_example spawn_join channel)
+        foreach(tsan_example spawn_join channel stw_collect)
             if(tsan_example STREQUAL "spawn_join")
                 set(tsan_expect 1000)
-            else()
+            elseif(tsan_example STREQUAL "channel")
                 set(tsan_expect 4950)
+            else()
+                set(tsan_expect 200000)
             endif()
             add_test(NAME e2e_concurrency_${tsan_example}_tsan
                 COMMAND ${CMAKE_COMMAND}
