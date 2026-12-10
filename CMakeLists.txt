@@ -97,7 +97,8 @@ if(BUILD_TESTING)
     foreach(example class hello_world even_odd matrix_mult linked_classes
                     math_demo test_example.tes system_features record_abi
                     multidim_array string_nul string_methods math_builtins
-                    bitops edge_regressions auto_import syntax_tour nn_xor arc)
+                    bitops edge_regressions auto_import syntax_tour nn_xor arc
+                    arc_cycles)
         unset(example_expect_len)
         if(example STREQUAL "class")
             set(example_expect "world")
@@ -136,6 +137,8 @@ if(BUILD_TESTING)
             set(example_expect "predictions:")
         elseif(example STREQUAL "arc")
             set(example_expect "arc ok")
+        elseif(example STREQUAL "arc_cycles")
+            set(example_expect "cycles ok")
         else()
             set(example_expect "Product")
         endif()

@@ -3316,7 +3316,12 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                  * release it. */
                 bool had_owned = false;
                 unsigned long prev_id = 0;
-                if (!new_local &&
+                bool target_is_field =
+                    stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
+                    gen->current_class != NULL &&
+                    is_field_of_current_class(gen,
+                        stmt->as.assign.target->as.ident);
+                if (!new_local && !target_is_field &&
                     stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
                     owns_live_reference(gen,
                                         stmt->as.assign.target->as.ident)) {
@@ -3628,7 +3633,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 /* The receiving variable now owns the reference produced by
                  * this assignment (a fresh object, a call result or an
                  * alias). It is released on overwrite or at scope exit. */
-                if (stmt->as.assign.target->kind == TESS_EXPR_IDENT) {
+                if (stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
+                    !target_is_field) {
                     long owned = owned_index(gen,
                                              stmt->as.assign.target->as.ident);
                     const char *assigned_class = construction_class(
