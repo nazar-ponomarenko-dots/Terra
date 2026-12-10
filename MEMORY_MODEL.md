@@ -139,16 +139,16 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   releases at every block, branch and loop-body exit, and transfers ownership
   on `return`. Every class gets a generated finalizer that releases its
   class-typed fields, and it runs exactly once when the count reaches zero.
-  `weak(x)` creates a non-owning reference and `strong(w)` upgrades it,
-  returning null after finalization. Storage itself is not reclaimed early
+  `weak(x)` creates a non-owning reference; `strong(w)` borrows through it,
+  returning null after finalization, and the destination retains the value if
+  it takes ownership. Storage itself is not reclaimed early
   (the region arena owns it until exit), so a stale uncounted pointer can
   never dangle. Records that contain class references got generated
   retain/release/traverse helpers: copies into locals and class or record
   fields, returns and scope exits are counted, including records nested in
-  records. Known gaps: records copied inside arrays or slices, and a
-  `strong(w)` upgrade used only inside a larger expression keeps its reference
-  until exit. Acceptance: LSan/Valgrind clean on every example (done), acyclic
-  graphs finalized before exit (done).
+  records. Known gap: records copied inside arrays or slices. Acceptance:
+  LSan/Valgrind clean on every example (done), acyclic graphs finalized before
+  exit (done).
 - **M4: cycle collector (done, explicit).** `collect()` runs trial deletion
   over the registry of counted objects. RC counts act as roots: after every
   internal edge is subtracted, an object with a positive remainder is

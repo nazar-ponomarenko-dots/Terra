@@ -409,7 +409,6 @@ static const char *method_ret_type_name(c99_codegen *gen, tess_expr *obj_expr,
 static bool expr_produces_owned(c99_codegen *gen, tess_expr *value) {
     if (value == NULL) return false;
     if (construction_class(gen, value) != NULL) return true;
-    if (expr_is_builtin_call(value, "strong")) return true;
     if (value->kind != TESS_EXPR_CALL) return false;
     tess_expr *callee = value->as.call.callee;
     const char *ret = NULL;
@@ -2840,8 +2839,9 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 break;
             } else if (call_name != NULL && arg0 != NULL &&
                        strcmp(call_name, "strong") == 0) {
-                /* Upgrade a weak reference: NULL once the object is gone. */
-                append_str(gen, "terra_weak_upgrade");
+                /* Borrow through a weak reference: NULL once it is gone. The
+                 * destination retains it if it takes ownership. */
+                append_str(gen, "terra_weak_borrow");
             } else if (call_name != NULL && expr->as.call.arg_count == 0 &&
                        strcmp(call_name, "collect") == 0) {
                 append_str(gen, "terra_collect_cycles()");
@@ -4957,15 +4957,14 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    terra_rc_unregister(h);\n"
         "    if(h->deinit != NULL) h->deinit(obj);\n"
         "}\n"
-        "/* Weak references: a weak pointer does not own a reference. Upgrading\n"
-        " * returns NULL once the object was finalized, otherwise a new strong\n"
-        " * reference the caller must release. */\n"
-        "TERRA_MAYBE_UNUSED static void* terra_weak_upgrade(void* obj){\n"
+        "/* Weak references: a weak pointer does not own a reference. Borrowing\n"
+        " * returns NULL once the object was finalized; ownership is established\n"
+        " * by the destination (a local or a field) retaining the value. */\n"
+        "TERRA_MAYBE_UNUSED static void* terra_weak_borrow(void* obj){\n"
         "    if(obj == NULL) return NULL;\n");
     append_str(gen,
         "    TerraRCHeader* h = terra_rc_header(obj);\n"
         "    if(h->magic != TERRA_RC_MAGIC || h->state != TERRA_RC_ALIVE) return NULL;\n"
-        "    if(h->count < SIZE_MAX) h->count++;\n"
         "    return obj;\n"
         "}\n"
         "static void terra_rc_trial_decrement(void* child){\n"
