@@ -141,7 +141,8 @@ if(BUILD_TESTING)
                     math_demo test_example.tes system_features record_abi
                     multidim_array string_nul string_methods math_builtins
                     bitops edge_regressions auto_import syntax_tour nn_xor arc
-                    arc_cycles arc_records arc_stack compound_once recursion)
+                    arc_cycles arc_records arc_stack compound_once recursion
+                    arc_containers arc_autocollect)
         unset(example_expect_len)
         if(example STREQUAL "class")
             set(example_expect "world")
@@ -190,6 +191,10 @@ if(BUILD_TESTING)
             set(example_expect "151")
         elseif(example STREQUAL "recursion")
             set(example_expect "3628800")
+        elseif(example STREQUAL "arc_containers")
+            set(example_expect "containers ok")
+        elseif(example STREQUAL "arc_autocollect")
+            set(example_expect "auto collect ok")
         else()
             set(example_expect "Product")
         endif()

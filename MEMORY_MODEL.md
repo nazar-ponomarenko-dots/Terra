@@ -146,9 +146,14 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   never dangle. Records that contain class references got generated
   retain/release/traverse helpers: copies into locals and class or record
   fields, returns and scope exits are counted, including records nested in
-  records. Known gap: records copied inside arrays or slices. Acceptance:
-  LSan/Valgrind clean on every example (done), acyclic graphs finalized before
-  exit (done).
+  records. Fixed-array and slice fields of classes are released by the class
+  finalizer and traversed by the collector. Known gaps: records copied inside
+  arrays or slices, and fixed arrays of class references declared as locals
+  (their elements are not released at scope exit). Storage is still not
+  reclaimed early: the arena owns it until exit, so a stale uncounted pointer
+  can never dangle. Reclaiming early needs a language-level weak type and
+  complete container ownership first. Acceptance: LSan/Valgrind clean on every
+  example (done), acyclic graphs finalized before exit (done).
 - **M3: escape analysis (prototype).** A conservative AST analysis decides
   whether a class local can leave its block. It only allows the object to be
   used through itself (member access, indexing); storing it, passing it to a
@@ -160,17 +165,17 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   scope" if the count is not one, so a wrong analysis fails closed instead of
   leaving a dangling stack pointer. Method receivers always escape, so the
   optimization is currently limited to objects used only through their fields.
-- **M4: cycle collector (done, explicit).** `collect()` runs trial deletion
-  over the registry of counted objects. RC counts act as roots: after every
-  internal edge is subtracted, an object with a positive remainder is
-  externally referenced, and liveness is propagated from those. The remaining
-  objects are unreachable cycles; their finalizers run once and they are
-  unregistered. Missing edges (for example through record fields) can only make
-  an object look externally referenced, so the collector never reclaims a live
-  object. Cycle through record fields are not detected yet (conservative).
-- **M3: escape analysis.** Non-escaping class objects on the stack,
-  retain/release elision, slices checked against owner lifetimes. Acceptance:
-  counters show zero retain/release for non-escaping cases; same e2e output.
+- **M4: cycle collector (done, automatic).** Trial deletion runs over the
+  registry of counted objects automatically once the registry grows past a
+  threshold (the threshold doubles after each pass), at explicit `collect()`,
+  and at program exit. RC counts act as roots: after every internal edge is
+  subtracted, an object with a positive remainder is externally referenced,
+  and liveness is propagated from those. The remaining objects are unreachable
+  cycles; their finalizers run once and they are unregistered. Missing edges
+  can only make an object look externally referenced, so the collector never
+  reclaims a live object. Class-typed fields, record fields and fixed-array or
+  slice fields of classes are traversed; edges hidden in local value
+  containers are not detected yet (conservative).
 - **M5: strict mode (implemented subset).** Optional affine ownership
   checking on top of the same program semantics, enabled with
   `--strict-ownership`. The checker (`src/engine/sema/ownership.c`) runs after

@@ -1643,6 +1643,33 @@ static bool is_builtin_type_name(const char *tess_type) {
  * Instances of user-defined classes are heap objects, so fields and
  * parameters of class type are pointers.
  */
+/* True when an array type (`array[T, N]` or `T[N]`) has a class element, so
+ * the C declarator must use `T*` for every element. */
+static bool array_element_is_class(c99_codegen *gen, const char *tess_type,
+                                   size_t base_len) {
+    if (gen == NULL || tess_type == NULL) return false;
+    const char *open = strchr(tess_type + base_len, '[');
+    if (open == NULL) return false;
+    char element[128];
+    size_t n = 0;
+    if (strncmp(tess_type, "array[", 6) == 0) {
+        /* array[T, N]: the element is the first item. */
+        const char *begin = tess_type + 6;
+        const char *end = begin;
+        while (*end != '\0' && *end != ',' && *end != ']') end++;
+        n = (size_t)(end - begin);
+        if (n == 0 || n >= sizeof element) return false;
+        memcpy(element, begin, n);
+    } else {
+        /* T[N]: the element is the base before the bracket. */
+        n = base_len;
+        if (n == 0 || n >= sizeof element) return false;
+        memcpy(element, tess_type, n);
+    }
+    element[n] = '\0';
+    return is_class_name(gen, element);
+}
+
 static void append_declarator(c99_codegen *gen, const char *tess_type,
                               const char *name) {
     bool is_volatile = tess_type != NULL && strncmp(tess_type, "volatile ", 9) == 0;
@@ -1658,6 +1685,10 @@ static void append_declarator(c99_codegen *gen, const char *tess_type,
     size_t pointer_count = 0;
     for (size_t i = base_len; tess_type != NULL && tess_type[i] == '*'; i++) pointer_count++;
     if (pointer_count == 0 && !is_builtin_type_name(tess_type) && !is_record_name(gen, base))
+        pointer_count = 1;
+    /* An array of class instances is an array of pointers, not of structs. */
+    if (pointer_count == 0 && !generic_slice &&
+        array_element_is_class(gen, tess_type, base_len))
         pointer_count = 1;
     while (pointer_count--) append_str(gen, "*");
     append_str(gen, " ");
@@ -4778,6 +4809,58 @@ static void c99_codegen_generate_record_rc(c99_codegen *gen,
     }
 }
 
+/* If `type` is a fixed array or slice of class references, emit a loop that
+ * applies `action` (`terra_rc_release` or `visit`) to every element of the
+ * lvalue `access`. Only direct class elements are handled; nested sequences
+ * are left to later work. */
+static void append_class_sequence_action(c99_codegen *gen, const char *type,
+                                         const char *access,
+                                         const char *action) {
+    if (gen == NULL || type == NULL || access == NULL) return;
+    char element[160];
+    bool is_slice = false;
+    long long length = -1;
+    if (strncmp(type, "slice[", 6) == 0) {
+        size_t n = strlen(type);
+        if (n < 8 || type[n - 1] != ']') return;
+        size_t elen = strcspn(type + 6, "]");
+        if (elen >= sizeof element) return;
+        memcpy(element, type + 6, elen);
+        element[elen] = '\0';
+        is_slice = true;
+    } else {
+        const char *open = strrchr(type, '[');
+        if (open == NULL || type[strlen(type) - 1] != ']') return;
+        char *len_end = NULL;
+        length = strtoll(open + 1, &len_end, 10);
+        if (len_end == open + 1 || *len_end != ']' || length <= 0) return;
+        size_t elen;
+        if (strncmp(type, "array[", 6) == 0) {
+            const char *comma = NULL;
+            for (const char *q = type + 6; q < open; q++)
+                if (*q == ',') comma = q;
+            if (comma == NULL) return;
+            elen = (size_t)(comma - (type + 6));
+            if (elen >= sizeof element) return;
+            memcpy(element, type + 6, elen);
+        } else {
+            elen = (size_t)(open - type);
+            if (elen == 0 || elen >= sizeof element) return;
+            memcpy(element, type, elen);
+        }
+        element[elen] = '\0';
+    }
+    if (!is_class_name(gen, element)) return;
+    if (is_slice)
+        append_fprintf(gen,
+            "    for (size_t __terra_i = 0; __terra_i < %s.len; __terra_i++) %s(((%s*)%s.data)[__terra_i]);\n",
+            access, action, element, access);
+    else
+        append_fprintf(gen,
+            "    for (size_t __terra_i = 0; __terra_i < %lld; __terra_i++) %s(%s[__terra_i]);\n",
+            length, action, access);
+}
+
 /* Per-class finalizer run when the last owned reference is released. It
  * releases the references held by class-typed fields; the memory itself stays
  * in the region arena until program exit, so a stale uncounted pointer can
@@ -4812,6 +4895,12 @@ static void c99_codegen_generate_class_deinits(c99_codegen *gen,
                      record_needs_rc(gen, field->type))
                 append_fprintf(gen, "    %s_rc_release(&self->%s);\n",
                                field->type, field->name);
+            else {
+                char access[256];
+                snprintf(access, sizeof access, "self->%s", field->name);
+                append_class_sequence_action(gen, field->type, access,
+                                             "terra_rc_release");
+            }
         }
         append_str(gen, "}\n");
         append_fprintf(gen, "static void %s_rc_children(void* obj, void (*visit)(void*)) {\n",
@@ -4826,6 +4915,11 @@ static void c99_codegen_generate_class_deinits(c99_codegen *gen,
                      record_needs_rc(gen, field->type))
                 append_fprintf(gen, "    %s_rc_children(&self->%s, visit);\n",
                                field->type, field->name);
+            else {
+                char access[256];
+                snprintf(access, sizeof access, "self->%s", field->name);
+                append_class_sequence_action(gen, field->type, access, "visit");
+            }
         }
         append_str(gen, "}\n\n");
     }
@@ -5046,9 +5140,15 @@ static void c99_codegen_generate_main(c99_codegen *gen, tess_program *program) {
         append_indent(gen);
         if (entry != NULL && entry->as.fn.ret_type != NULL &&
             strcmp(entry->as.fn.ret_type, "null") != 0) {
-            append_str(gen, "return terra_user_main();\n");
+            append_str(gen, "int __terra_status = terra_user_main();\n");
+            append_indent(gen);
+            append_str(gen, "terra_collect_cycles();\n");
+            append_indent(gen);
+            append_str(gen, "return __terra_status;\n");
         } else {
             append_str(gen, "terra_user_main();\n");
+            append_indent(gen);
+            append_str(gen, "terra_collect_cycles();\n");
             append_indent(gen);
             append_str(gen, "return 0;\n");
         }
@@ -5062,6 +5162,8 @@ static void c99_codegen_generate_main(c99_codegen *gen, tess_program *program) {
             }
         }
         release_all_owned(gen);
+        append_indent(gen);
+        append_str(gen, "terra_collect_cycles();\n");
         append_str(gen, "\n");
         append_indent(gen);
         append_str(gen, "return 0;\n");
@@ -5322,12 +5424,17 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "           h->count != 0 && h->count <= ((size_t)1 << 48);\n"
         "}\n"
         "static TerraRCHeader* terra_rc_objects = NULL;\n"
+        "static size_t terra_rc_object_count = 0;\n"
+        "static size_t terra_rc_collect_at = 64;\n"
         "static size_t terra_rc_mark_changed = 0;\n"
+        "static void terra_collect_cycles(void);\n"
         "static void terra_rc_register(TerraRCHeader* h){\n"
         "    h->prev = NULL;\n"
         "    h->next = terra_rc_objects;\n"
         "    if(terra_rc_objects != NULL) terra_rc_objects->prev = h;\n"
         "    terra_rc_objects = h;\n"
+        "    terra_rc_object_count++;\n"
+        "    if(terra_rc_object_count > terra_rc_collect_at) terra_collect_cycles();\n"
         "}\n"
         "static void terra_rc_unregister(TerraRCHeader* h){\n"
         "    if(h->prev != NULL) h->prev->next = h->next;\n"
@@ -5335,6 +5442,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    if(h->next != NULL) h->next->prev = h->prev;\n"
         "    h->next = NULL;\n"
         "    h->prev = NULL;\n"
+        "    if(terra_rc_object_count > 0) terra_rc_object_count--;\n"
         "}\n"
         "TERRA_MAYBE_UNUSED static void* terra_rc_alloc(size_t bytes, void (*deinit)(void*), void (*children)(void*, void (*)(void*))){\n"
         "    if(bytes > SIZE_MAX - TERRA_RC_OFFSET) return NULL;\n"
@@ -5445,6 +5553,9 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "        if(garbage->deinit != NULL) garbage->deinit((void*)((unsigned char*)garbage + TERRA_RC_OFFSET));\n"
         "        garbage = next;\n"
         "    }\n"
+        "    terra_rc_object_count = 0;\n"
+        "    for(h = terra_rc_objects; h != NULL; h = h->next) terra_rc_object_count++;\n"
+        "    terra_rc_collect_at = terra_rc_object_count * 2 + 64;\n"
         "}\n\n");
     if (gen->runtime_used & RT_PUT_INT) {
         append_str(gen,
