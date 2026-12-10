@@ -87,8 +87,9 @@ fn max(a: int, b: int) -> int {
 | 2.0 | Ecosystem: ML, edge and quantum experiments | 🔮 future |
 
 What works now: `put`/`print`/`len`/`str`/`int`/`float`/`assert`/`input`,
-`parallel for` (OpenMP) and the reference-counting builtins `weak`/`strong`/
-`collect`,
+`parallel for`/`parallel {}` (OpenMP), `atomic[T]`, `channel[T]`,
+`spawn`/`wait`, `async`/`await`, and the reference-counting builtins
+`weak`/`strong`/`collect`,
 Python-style string methods (including `split` and `join`), checked string
 parsing via `int_from_str`/`float_from_str`, native interop via
 `import "header.h"` with

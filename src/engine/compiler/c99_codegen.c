@@ -5217,9 +5217,10 @@ static void spawn_emit_site(c99_codegen *gen, tess_expr *call,
                        id, id);
         append_str(gen, "    (void)args;\n");
         if (worker->as.fn.ret_type != NULL) {
-            append_str(gen, "    task->result = terra_alloc(sizeof(");
+            append_str(gen, "    task->result_size = sizeof(");
             append_return_type(gen, worker->as.fn.ret_type);
-            append_str(gen, "));\n");
+            append_str(gen, ");\n");
+            append_str(gen, "    task->result = terra_alloc(task->result_size);\n");
             append_str(gen, "    if(task->result == NULL) return;\n");
             append_str(gen, "    *(");
             append_return_type(gen, worker->as.fn.ret_type);
@@ -6285,6 +6286,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    void (*drop)(void*);\n"
             "    void* args;\n"
             "    void* result;\n"
+            "    size_t result_size;\n"
             "    int waited;\n"
             "    int done;\n"
             "    pthread_mutex_t lock;\n"
@@ -6358,6 +6360,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    t->run = run;\n"
             "    t->drop = drop;\n"
             "    t->result = NULL;\n"
+            "    t->result_size = 0;\n"
             "    t->waited = 0;\n"
             "    t->done = 0;\n"
             "    t->next = NULL;\n"
@@ -6390,6 +6393,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "        terra_task_execute(t);\n"
             "    }\n"
             "}\n"
+            );
+        append_str(gen,
             "TERRA_MAYBE_UNUSED static void* terra_task_wait(void* handle){\n"
             "    if(handle == NULL) terra_panic(\"await on a task that was never started\");\n"
             "    TerraTask* t = (TerraTask*)handle;\n"
@@ -6403,9 +6408,10 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    return t->result;\n"
             "}\n"
             "TERRA_MAYBE_UNUSED static void* terra_task_get(void* handle, size_t size){\n"
-            "    (void)size;\n"
+            "    TerraTask* t = (TerraTask*)handle;\n"
             "    void* result = terra_task_wait(handle);\n"
             "    if(result == NULL) terra_panic(\"task produced no result\");\n"
+            "    if(t->result_size != size) terra_panic(\"task result type mismatch\");\n"
             "    return result;\n"
             "}\n"
             "#define TERRA_AWAIT(task, type) (*(type*)terra_task_get((task), sizeof(type)))\n"

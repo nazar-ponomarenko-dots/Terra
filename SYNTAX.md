@@ -699,6 +699,12 @@ file in `examples/` (56 files) and the unit tests. Legend: ✅ implemented,
 | `f32` | ✅ | `float` stays 64-bit |
 | `unsafe;` file opt-in | ✅ | must be the first statement |
 | `@name.member` lazy C import | ✅ | tries `name.h`, then `name/name.h` |
+| `parallel for` | ✅ | OpenMP lowering with optional `reduction(...)` |
+| `parallel { ... }` | ✅ | OpenMP sections |
+| `atomic[T]` | ✅ | load, store, exchange, fetch_add/sub, compare_exchange |
+| `channel[T]` | ✅ | blocking send/recv, unbounded queue |
+| `spawn` / `wait` | ✅ | pthread-based, borrowed arguments |
+| `async fn` / `await` | ✅ | worker pool with task helping |
 
 ### Examples
 

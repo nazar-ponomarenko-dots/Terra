@@ -1,9 +1,13 @@
 # Terra Concurrency Model
 
-Status: **partly implemented.** `parallel for` is available and lowers to
-OpenMP; atomics, threads, channels and async are not implemented.
-This document defines the direction so that later work does not invent
-incompatible rules. It is referenced from [ROADMAP.md](ROADMAP.md).
+Status: **implemented for the first design**. Available: `parallel for`
+(with reductions), `parallel { sections }`, `atomic[T]`, `spawn`/`wait`,
+channels, reference counting safe under threads with a stop-the-world
+handshake, and `async`/`await` on a worker pool. Still open: an event-loop /
+coroutine scheduler, bounded channels with close, and a full handshake with
+OpenMP workers. This document defines the direction so that later work does
+not invent incompatible rules. It is referenced from
+[ROADMAP.md](ROADMAP.md).
 
 ## Data parallelism (implemented)
 
