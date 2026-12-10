@@ -199,8 +199,9 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   that contain class references, borrow tracking for `&owner` and owner
   slices (a borrow stored in a field, returned or passed to a call is
   rejected unless it happens inside `unsafe`), use-after-move errors, and
-  then/else and loop merging. The merge is deliberately conservative: a
-  variable moved on one branch is "maybe moved" after the join until it is
+  then/else and loop merging. Branches that end in `return` are excluded from
+  the join, so their moves do not poison the fall-through path; a variable
+  moved on a branch that continues is "maybe moved" after the join until it is
   reassigned.
 
   Acceptance: every example that passes today without aliasing still passes

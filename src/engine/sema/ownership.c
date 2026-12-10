@@ -35,6 +35,7 @@ typedef struct {
     size_t scope_count;
     size_t scope_cap;
     int unsafe_depth;
+    bool returned; /* this path cannot fall through (a return was seen) */
     bool failed;
 } ow_ctx;
 
@@ -393,10 +394,24 @@ static const char *ow_borrow_source(ow_ctx *c, tess_expr *e) {
 static void ow_check_borrow_escape(ow_ctx *c, tess_expr *e) {
     if (c->failed || e == NULL || c->unsafe_depth > 0) return;
     const char *owner = ow_borrow_source(c, e);
-    if (owner == NULL) return;
-    char msg[256];
-    snprintf(msg, sizeof msg, "borrow of `%s` escapes its owner here", owner);
-    ow_error(c, e->start, e->end, msg);
+    if (owner != NULL) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "borrow of `%s` escapes its owner here",
+                 owner);
+        ow_error(c, e->start, e->end, msg);
+        return;
+    }
+    /* A borrow nested in a value that is itself stored escapes with it. */
+    if (e->kind == TESS_EXPR_ARRAY) {
+        for (size_t i = 0; i < e->as.array.count; i++)
+            ow_check_borrow_escape(c, e->as.array.items[i]);
+    } else if (e->kind == TESS_EXPR_RECORD_INIT) {
+        for (size_t i = 0; i < e->as.record_init.count; i++)
+            ow_check_borrow_escape(c, e->as.record_init.values[i]);
+    } else if (e->kind == TESS_EXPR_TERNARY) {
+        ow_check_borrow_escape(c, e->as.ternary.then_expr);
+        ow_check_borrow_escape(c, e->as.ternary.else_expr);
+    }
 }
 
 static void ow_scan(ow_ctx *c, tess_expr *e) {
@@ -493,16 +508,19 @@ static void ow_free_snapshot(ow_snapshot snap) { free(snap.states); }
 
 static void ow_stmt(ow_ctx *c, tess_stmt *st);
 
-static void ow_block(ow_ctx *c, tess_stmt *body) {
-    if (body == NULL || c->failed) return;
+static bool ow_block(ow_ctx *c, tess_stmt *body) {
+    if (body == NULL || c->failed) return c != NULL && c->returned;
     if (body->kind == TESS_STMT_BLOCK) {
         ow_push_scope(c);
-        for (size_t i = 0; i < body->as.block.count && !c->failed; i++)
+        for (size_t i = 0; i < body->as.block.count && !c->failed; i++) {
+            if (c->returned) break;
             ow_stmt(c, body->as.block.items[i]);
+        }
         ow_pop_scope(c);
     } else {
         ow_stmt(c, body);
     }
+    return c->returned;
 }
 
 /* Base variable of a member/index chain (`x.a[0]` -> `x`). */
@@ -583,7 +601,9 @@ static void ow_stmt(ow_ctx *c, tess_stmt *st) {
             ow_scan(c, st->as.if_stmt.cond);
             if (c->failed) return;
             ow_snapshot snap = ow_save(c);
+            c->returned = false;
             ow_block(c, st->as.if_stmt.then_branch);
+            bool then_ret = c->returned;
             int *then_states = NULL;
             if (!c->failed && snap.count != 0) {
                 then_states = malloc(snap.count * sizeof *then_states);
@@ -592,9 +612,21 @@ static void ow_stmt(ow_ctx *c, tess_stmt *st) {
                     then_states[i] = c->vars[i].state;
             }
             ow_restore(c, snap);
+            c->returned = false;
             if (!c->failed) ow_block(c, st->as.if_stmt.else_branch);
+            bool else_ret = c->returned;
             if (!c->failed && then_states != NULL) {
-                ow_merge(c, snap, then_states);
+                if (then_ret && else_ret) {
+                    /* Both branches return: nothing falls through. */
+                    c->returned = true;
+                } else if (then_ret) {
+                    /* Keep the else states already in place. */
+                } else if (else_ret) {
+                    for (size_t i = 0; i < snap.count; i++)
+                        c->vars[i].state = then_states[i];
+                } else {
+                    ow_merge(c, snap, then_states);
+                }
                 c->var_count = snap.count;
             }
             free(then_states);
@@ -605,6 +637,7 @@ static void ow_stmt(ow_ctx *c, tess_stmt *st) {
             ow_scan(c, st->as.while_stmt.cond);
             ow_snapshot snap = ow_save(c);
             ow_block(c, st->as.while_stmt.body);
+            c->returned = false;
             ow_loop_merge(c, snap);
             ow_free_snapshot(snap);
             return;
@@ -618,6 +651,7 @@ static void ow_stmt(ow_ctx *c, tess_stmt *st) {
                                OW_BORROW);
                 ow_snapshot snap = ow_save(c);
                 ow_block(c, st->as.for_stmt.body);
+                c->returned = false;
                 ow_loop_merge(c, snap);
                 ow_free_snapshot(snap);
             } else {
@@ -627,6 +661,7 @@ static void ow_stmt(ow_ctx *c, tess_stmt *st) {
                 ow_snapshot snap = ow_save(c);
                 ow_scan(c, st->as.for_stmt.step);
                 ow_block(c, st->as.for_stmt.body);
+                c->returned = false;
                 ow_loop_merge(c, snap);
                 ow_free_snapshot(snap);
             }
@@ -636,6 +671,7 @@ static void ow_stmt(ow_ctx *c, tess_stmt *st) {
         case TESS_STMT_RETURN:
             ow_check_borrow_escape(c, st->as.ret);
             ow_take(c, st->as.ret);
+            c->returned = true;
             return;
         case TESS_STMT_BLOCK:
             ow_block(c, st);
@@ -673,6 +709,7 @@ static void ow_check_params(ow_ctx *c, tess_param *params, size_t count) {
 }
 
 static void ow_check_function(ow_ctx *c, tess_stmt *fn) {
+    c->returned = false;
     ow_push_scope(c);
     ow_check_params(c, fn->as.fn.params, fn->as.fn.param_count);
     ow_block(c, fn->as.fn.fn_body);
@@ -681,6 +718,7 @@ static void ow_check_function(ow_ctx *c, tess_stmt *fn) {
 
 static void ow_check_method(ow_ctx *c, tess_class *cls, tess_method *m) {
     c->current_class = cls->name;
+    c->returned = false;
     ow_push_scope(c);
     ow_declare(c, "self", cls->name, OW_BORROW);
     ow_check_params(c, m->params, m->param_count);

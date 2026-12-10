@@ -478,3 +478,29 @@ endif()
 if(NOT own_record_out MATCHES "use of moved value `a`")
     message(FATAL_ERROR "missing record-move diagnostic:\n${own_record_out}")
 endif()
+
+# --strict-ownership: a move in a branch that returns does not poison the
+# fall-through path.
+set(own_return_ok "${own_dir}/return_branch.t")
+file(WRITE "${own_return_ok}"
+    "class Node { val: int; }\nfn check(a: Node) {\n    if (a.val == 0) {\n        let b = a;\n        put(b.val);\n        return;\n    }\n    put(a.val);\n}\nfn main() {\n    let n = Node.new;\n    check(n);\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet --strict-ownership "${own_return_ok}"
+    RESULT_VARIABLE own_return_result
+    ERROR_VARIABLE own_return_out)
+if(NOT own_return_result EQUAL 0)
+    message(FATAL_ERROR "a return-terminated branch was merged as maybe-moved:\n${own_return_out}")
+endif()
+
+# --strict-ownership: a borrow nested in a record value being stored escapes.
+set(own_nested "${own_dir}/nested.t")
+file(WRITE "${own_nested}"
+    "class Node { v: int; }\nrecord Wrap { p: *int; }\nclass Holder { w: Wrap; }\nfn main() {\n    let n = Node.new;\n    let h = Holder.new;\n    h.w = Wrap { p: &n.v };\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet --strict-ownership "${own_nested}"
+    RESULT_VARIABLE own_nested_result
+    ERROR_VARIABLE own_nested_out)
+if(own_nested_result EQUAL 0)
+    message(FATAL_ERROR "strict ownership accepted a nested escaping borrow")
+endif()
+if(NOT own_nested_out MATCHES "borrow of `n` escapes")
+    message(FATAL_ERROR "missing nested borrow diagnostic:\n${own_nested_out}")
+endif()
