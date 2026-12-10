@@ -395,3 +395,53 @@ execute_process(COMMAND "${TERRA}" --check --quiet --deny nope "${lint_source}"
 if(lint_bad EQUAL 0)
     message(FATAL_ERROR "an unknown lint name was accepted")
 endif()
+
+# --strict-ownership: affine checking of class values.
+set(own_dir "${DIAG_DIR}/ownership")
+file(MAKE_DIRECTORY "${own_dir}")
+
+set(own_ok "${own_dir}/ok.t")
+file(WRITE "${own_ok}"
+    "class Node { val: int; }\nfn show(n: Node) { put(n.val); }\nfn main() {\n    let a = Node.new;\n    a.val = 3;\n    show(a);\n    let b = a;\n    put(b.val);\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet --strict-ownership "${own_ok}"
+    RESULT_VARIABLE own_ok_result
+    ERROR_VARIABLE own_ok_err)
+if(NOT own_ok_result EQUAL 0)
+    message(FATAL_ERROR "strict ownership rejected a valid program:\n${own_ok_err}")
+endif()
+execute_process(COMMAND "${TERRA}" --check --quiet "${own_ok}"
+    RESULT_VARIABLE own_plain_result)
+if(NOT own_plain_result EQUAL 0)
+    message(FATAL_ERROR "plain --check rejected a valid program")
+endif()
+
+set(own_err "${own_dir}/use_after_move.t")
+file(WRITE "${own_err}"
+    "class Node { val: int; }\nfn main() {\n    let a = Node.new;\n    a.val = 1;\n    let b = a;\n    put(a.val);\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet "${own_err}"
+    RESULT_VARIABLE own_no_result)
+if(NOT own_no_result EQUAL 0)
+    message(FATAL_ERROR "aliasing must stay accepted without the flag")
+endif()
+execute_process(COMMAND "${TERRA}" --check --quiet --strict-ownership "${own_err}"
+    RESULT_VARIABLE own_err_result
+    ERROR_VARIABLE own_err_out)
+if(own_err_result EQUAL 0)
+    message(FATAL_ERROR "strict ownership accepted a use after move")
+endif()
+if(NOT own_err_out MATCHES "use of moved value `a`")
+    message(FATAL_ERROR "missing use-after-move diagnostic:\n${own_err_out}")
+endif()
+
+set(own_branch "${own_dir}/branch.t")
+file(WRITE "${own_branch}"
+    "class Node { val: int; }\nfn main() {\n    let a = Node.new;\n    if (a.val == 0) {\n        let b = a;\n        put(b.val);\n    }\n    put(a.val);\n}\n")
+execute_process(COMMAND "${TERRA}" --check --quiet --strict-ownership "${own_branch}"
+    RESULT_VARIABLE own_branch_result
+    ERROR_VARIABLE own_branch_out)
+if(own_branch_result EQUAL 0)
+    message(FATAL_ERROR "strict ownership accepted a conditional move")
+endif()
+if(NOT own_branch_out MATCHES "may have been moved")
+    message(FATAL_ERROR "missing maybe-moved diagnostic:\n${own_branch_out}")
+endif()

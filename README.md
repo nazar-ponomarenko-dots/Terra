@@ -183,6 +183,7 @@ rm -rf bin/ build/
 | | `--freestanding` | Emit a freestanding relocatable object (`.o`) |
 | | `--safe` | Check integer arithmetic and known sequence bounds; raw pointers, C FFI, and `asm` remain unchecked |
 | | `--verify` | Run the static interval analysis and report operations that can only fail (out-of-bounds index, division by zero, shift count) |
+| | `--strict-ownership` | Check affine ownership: a class value has one owner, assignment moves it, and use after move is an error |
 | | `--fix` | Apply the first suggested source fix and exit |
 | | `--explain <code>` | Print a longer explanation for a diagnostic code (for example `--explain E1001`) |
 | | `--json` | Emit diagnostics as machine-readable JSON on stderr |

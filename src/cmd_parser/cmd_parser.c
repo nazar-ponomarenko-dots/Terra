@@ -96,6 +96,7 @@ cmd_data parse_cmd(int argc, char* argv[]) {
     data.freestanding = false;
     data.safe = false;
     data.verify = false;
+    data.strict_ownership = false;
     data.fix = false;
     data.explain = NULL;
     data.cflags = NULL;
@@ -166,6 +167,10 @@ cmd_data parse_cmd(int argc, char* argv[]) {
             }
             if (strcmp(arg, "--verify") == 0) {
                 data.verify = true;
+                continue;
+            }
+            if (strcmp(arg, "--strict-ownership") == 0) {
+                data.strict_ownership = true;
                 continue;
             }
             if (strcmp(arg, "--fix") == 0) {

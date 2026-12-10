@@ -59,6 +59,7 @@ int main(int argc, char *argv[]) {
                 .freestanding = cmd_result.freestanding,
                 .safe = cmd_result.safe,
                 .verify = cmd_result.verify,
+                .strict_ownership = cmd_result.strict_ownership,
                 .fix = cmd_result.fix,
                 .json = cmd_result.json,
                 .deny_warnings = cmd_result.deny_warnings,

@@ -14,6 +14,7 @@ typedef struct {
     bool freestanding;
     bool safe;       /* runtime-checked arithmetic and indexing */
     bool verify;     /* static interval analysis diagnostics */
+    bool strict_ownership; /* affine ownership checking */
     bool fix;        /* apply the first suggested source fix */
     bool json;       /* machine-readable diagnostics */
     bool deny_warnings; /* warnings fail the build */

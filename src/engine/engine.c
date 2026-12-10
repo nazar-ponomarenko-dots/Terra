@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "engine/sema/ownership.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -434,6 +435,13 @@ bool engine_build_file(FILE *input_file, const char *input_path,
     int warning_level = opts.no_warnings ? 0 : opts.deny_warnings ? 2 : 1;
     if (!tess_sema_check_mode(program, buffer, file_size, input_path,
                               opts.safe, opts.verify, warning_level)) {
+        tess_program_free(program);
+        cleanup_buffer(buffer);
+        return false;
+    }
+
+    if (opts.strict_ownership &&
+        !tess_ownership_check(program, buffer, file_size, input_path)) {
         tess_program_free(program);
         cleanup_buffer(buffer);
         return false;

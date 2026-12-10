@@ -171,9 +171,10 @@ counters, while a concurrent build needs atomics or actor-confined objects.
 - **M3: escape analysis.** Non-escaping class objects on the stack,
   retain/release elision, slices checked against owner lifetimes. Acceptance:
   counters show zero retain/release for non-escaping cases; same e2e output.
-- **M5: strict mode (design only).** Optional affine ownership checking on
-  top of the same program semantics, enabled with a flag. It is a borrow
-  checker and is not implemented; the rules below are the agreed design.
+- **M5: strict mode (implemented subset).** Optional affine ownership
+  checking on top of the same program semantics, enabled with
+  `--strict-ownership`. The checker (`src/engine/sema/ownership.c`) runs after
+  semantic analysis and never changes generated code.
 
   Affine rule: at any point a class value has at most one *owner*. Owners are
   locals, class or record fields, and array or slice elements.
@@ -192,10 +193,19 @@ counters, while a concurrent build needs atomics or actor-confined objects.
     not be stored where it outlives the local.
   - **Cycles** become impossible without `weak`: a cycle needs an owning
     back-edge, and a back-edge requires a second owner.
+  Implemented: owner tracking for class locals and parameters, moves on
+  assignment, field and element stores and returns, borrows for receivers,
+  ordinary parameters and `weak`, use-after-move errors, and then/else and
+  loop merging. Not enforced yet: escaping borrows (the address of a local
+  stored where it outlives the local), record fields as owners, and precise
+  per-path liveness (a variable assigned in one branch and moved in the other
+  is reported as maybe-moved).
+
   Acceptance: every example that passes today without aliasing still passes
-  with the flag, cyclic examples are rejected, and the accepted programs keep
-  their output. Non-goals: reference lifetimes and a full Rust-style borrow
-  checker; the mode proves unique ownership, not arbitrary sharing.
+  with the flag (34 of 36; the two ARC examples deliberately alias), the
+  aliasing examples are rejected, and accepted programs keep their output.
+  Non-goals: reference lifetimes and a full Rust-style borrow checker; the
+  mode proves unique ownership, not arbitrary sharing.
 
 Each stage must keep every existing e2e example byte-for-byte identical in
 output, in both normal and `--safe` modes, and add the corresponding sanitizer

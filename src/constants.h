@@ -112,6 +112,8 @@ COLOR_BRIGHT_WHITE "Available options" COLOR_RESET "\n"\
 "                        Put raw pointers, C FFI and asm inside unsafe blocks\n"\
 "    --verify             Run the static interval analysis and report\n"\
 "                        operations that can only fail (bounds, div by zero)\n"\
+"    --strict-ownership   Check affine ownership: a class value has one\n"\
+"                        owner, assignment moves it, use after move is an error\n"\
 "    --fix                Apply the first suggested source fix and exit\n"\
 "    --explain <code>     Print a longer explanation for a diagnostic code\n"\
 "    --json               Emit diagnostics as machine-readable JSON\n"\

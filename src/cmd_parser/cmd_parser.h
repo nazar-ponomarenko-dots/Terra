@@ -22,6 +22,7 @@ typedef struct {
     bool freestanding;
     bool safe;        /* --safe: runtime-checked arithmetic and indexing */
     bool verify;      /* --verify: static interval analysis diagnostics  */
+    bool strict_ownership; /* --strict-ownership: affine ownership check */
     bool fix;         /* --fix: apply the first suggested source fix     */
     char *explain;    /* --explain <code>: print the error explanation    */
     char *cflags;     /* --cflags <flags>: extra flags for the C compiler */
