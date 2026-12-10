@@ -633,6 +633,8 @@ static const char *atomic_c_type(c99_codegen *gen, const char *type);
 static const char *atomic_receiver_type(c99_codegen *gen, tess_expr *e);
 static const char *channel_element_type(const char *type);
 static const char *channel_receiver_type(c99_codegen *gen, tess_expr *e);
+static tess_stmt *find_fn_decl(c99_codegen *gen, const char *name);
+static const char *await_element_type(c99_codegen *gen, tess_expr *e);
 
 static void append_class_receiver(c99_codegen *gen, const char *cls,
                                   tess_expr *object) {
@@ -1072,6 +1074,11 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     return expr_type_name(gen, expr->as.call.args[0]);
                 if (strcmp(name, "collect") == 0) return "void";
                 if (strcmp(name, "spawn") == 0) return "void*";
+                {
+                    tess_stmt *async_fn = find_fn_decl(gen, name);
+                    if (async_fn != NULL && async_fn->as.fn.is_async)
+                        return "void*";
+                }
                 if (strcmp(name, "wait") == 0) return "void";
                 const char *ret = fn_ret_type_name(gen, name);
                 if (ret != NULL) {
@@ -1252,6 +1259,11 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
             return "long long";
         }
         case TESS_EXPR_UNARY: {
+            if (expr->as.unary.op == TESS_UN_AWAIT) {
+                const char *element = await_element_type(
+                    gen, expr->as.unary.operand);
+                return element != NULL ? tess_type_to_c(element) : "long long";
+            }
             if (expr->as.unary.op == TESS_UN_DEREFERENCE)
                 return tess_type_to_c(expr_element_type(gen, expr->as.unary.operand));
             if (expr->as.unary.op == TESS_UN_ADDRESS) {
@@ -2480,6 +2492,37 @@ static void append_binary_op(c99_codegen *gen, tess_binary_op op) {
     }
 }
 
+/* If `e` is a call to an async function, return its declaration. */
+static tess_stmt *async_fn_of_call(c99_codegen *gen, tess_expr *e) {
+    if (gen == NULL || e == NULL || e->kind != TESS_EXPR_CALL ||
+        e->as.call.callee == NULL ||
+        e->as.call.callee->kind != TESS_EXPR_IDENT)
+        return NULL;
+    tess_stmt *fn = find_fn_decl(gen, e->as.call.callee->as.ident);
+    return fn != NULL && fn->as.fn.is_async ? fn : NULL;
+}
+
+/* Element type T of a `task[T]` expression; "null" means the task has no
+ * result. Returns NULL when the expression is not a task. */
+static const char *await_element_type(c99_codegen *gen, tess_expr *e) {
+    if (gen == NULL || e == NULL) return NULL;
+    if (e->kind == TESS_EXPR_IDENT) {
+        const char *type = get_var_class(gen, e->as.ident);
+        if (type == NULL || strncmp(type, "task[", 5) != 0) return NULL;
+        static char element[128];
+        const char *begin = type + 5;
+        size_t n = strcspn(begin, "]");
+        if (n >= sizeof element) return NULL;
+        memcpy(element, begin, n);
+        element[n] = '\0';
+        return element;
+    }
+    tess_stmt *fn = async_fn_of_call(gen, e);
+    if (fn != NULL) return fn->as.fn.ret_type != NULL ? fn->as.fn.ret_type
+                                                     : "null";
+    return NULL;
+}
+
 /* Poll the stop-the-world request from a thread that participates in it. */
 static void append_safepoint(c99_codegen *gen) {
     if (!gen->uses_spawn) return;
@@ -3122,6 +3165,35 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 }
                 append_fprintf(gen, "}, sizeof(__terra_spawn_args_%d))", id);
                 break;
+            } else if (async_fn_of_call(gen, expr) != NULL) {
+                /* Calling an async function starts a task on a thread. */
+                int id = expr->as.call.spawn_id;
+                if (id <= 0) {
+                    gen->failed = true;
+                    break;
+                }
+                gen->uses_spawn = true;
+                gen->threaded = true;
+                append_fprintf(gen,
+                    "terra_task_start(__terra_spawn_wrap_%d, __terra_spawn_drop_%d, &(__terra_spawn_args_%d){",
+                    id, id, id);
+                if (expr->as.call.arg_count == 0) append_str(gen, "0");
+                for (size_t i = 0; i < expr->as.call.arg_count; i++) {
+                    if (i > 0) append_str(gen, ", ");
+                    append_fprintf(gen, ".a%zu = ", i);
+                    const char *ptype =
+                        i < async_fn_of_call(gen, expr)->as.fn.param_count
+                            ? async_fn_of_call(gen, expr)->as.fn.params[i].type
+                            : NULL;
+                    bool owns_class = ptype != NULL &&
+                        is_class_name(gen, ptype);
+                    if (owns_class) append_str(gen, "terra_rc_retain(");
+                    c99_codegen_assignment_value(gen, ptype,
+                                                 expr->as.call.args[i]);
+                    if (owns_class) append_str(gen, ")");
+                }
+                append_fprintf(gen, "}, sizeof(__terra_spawn_args_%d))", id);
+                break;
             } else if (call_name != NULL && strcmp(call_name, "wait") == 0 &&
                        expr->as.call.arg_count == 1) {
                 append_str(gen, "terra_join(");
@@ -3448,6 +3520,26 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
             break;
         }
         case TESS_EXPR_UNARY: {
+            if (expr->as.unary.op == TESS_UN_AWAIT) {
+                const char *element = await_element_type(
+                    gen, expr->as.unary.operand);
+                if (element == NULL) {
+                    gen->failed = true;
+                    break;
+                }
+                if (strcmp(element, "null") == 0) {
+                    append_str(gen, "terra_task_wait(");
+                    c99_codegen_expr(gen, expr->as.unary.operand);
+                    append_str(gen, ")");
+                } else {
+                    append_str(gen, "TERRA_AWAIT(");
+                    c99_codegen_expr(gen, expr->as.unary.operand);
+                    append_str(gen, ", ");
+                    append_return_type(gen, element);
+                    append_str(gen, ")");
+                }
+                break;
+            }
             if (gen->safe && expr->as.unary.op == TESS_UN_NEG &&
                 expr_is_unsigned_integer(gen, expr->as.unary.operand)) {
                 append_str(gen, "terra_checked_uneg((unsigned long long)(");
@@ -3484,6 +3576,7 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 case TESS_UN_BIT_NOT: append_str(gen, "~("); break;
                 case TESS_UN_ADDRESS: append_str(gen, "(&("); break;
                 case TESS_UN_DEREFERENCE: append_str(gen, "(*("); break;
+                case TESS_UN_AWAIT: break; /* handled above */
             }
             c99_codegen_expr(gen, expr->as.unary.operand);
             append_str(gen, (expr->as.unary.op == TESS_UN_ADDRESS || expr->as.unary.op == TESS_UN_DEREFERENCE) ? "))" : ")");
@@ -4248,6 +4341,23 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     if (kept != NULL && is_class_name(gen, kept))
                         record_var_class(gen,
                             stmt->as.assign.target->as.ident, kept);
+                }
+                /* Task handles remember their result type for `await`. */
+                if (stmt->as.assign.target->kind == TESS_EXPR_IDENT) {
+                    tess_stmt *async_fn = async_fn_of_call(
+                        gen, stmt->as.assign.value);
+                    if (async_fn != NULL) {
+                        char task_type[192];
+                        snprintf(task_type, sizeof task_type, "task[%s]",
+                                 async_fn->as.fn.ret_type != NULL
+                                     ? async_fn->as.fn.ret_type : "null");
+                        const char *stable = tess_arena_strndup(
+                            &gen->program->arena, task_type,
+                            strlen(task_type));
+                        if (stable != NULL)
+                            record_var_class(gen,
+                                stmt->as.assign.target->as.ident, stable);
+                    }
                 }
                 /* Record variable -> class for method dispatch, for both
                  * `Class.new` and `Class.init(...)`. */
@@ -5071,14 +5181,16 @@ static void c99_codegen_generate_function(c99_codegen *gen, tess_stmt *stmt) {
 static void spawn_walk_expr(c99_codegen *gen, tess_expr *e);
 static void spawn_walk_stmt(c99_codegen *gen, tess_stmt *st);
 
-static void spawn_emit(c99_codegen *gen, tess_expr *call) {
-    tess_stmt *worker = find_fn_decl(gen, call->as.call.args[0]->as.ident);
+static void spawn_emit_site(c99_codegen *gen, tess_expr *call,
+                            tess_stmt *worker, tess_expr **args,
+                            size_t arg_count) {
     if (worker == NULL) {
         gen->failed = true;
         return;
     }
     int id = ++gen->spawn_next_id;
     call->as.call.spawn_id = id;
+    bool is_async = worker->as.fn.is_async;
     size_t count = worker->as.fn.param_count;
     append_fprintf(gen, "typedef struct __terra_spawn_args_%d {\n", id);
     if (count == 0) append_str(gen, "    char _terra_pad;\n");
@@ -5090,11 +5202,31 @@ static void spawn_emit(c99_codegen *gen, tess_expr *call) {
         append_str(gen, ";\n");
     }
     append_fprintf(gen, "} __terra_spawn_args_%d;\n", id);
+
     append_fprintf(gen, "static void __terra_spawn_wrap_%d(void* raw) {\n", id);
-    append_fprintf(gen,
-                   "    __terra_spawn_args_%d* args = (__terra_spawn_args_%d*)raw;\n",
-                   id, id);
-    append_str(gen, "    ");
+    if (is_async) {
+        append_str(gen, "    TerraTask* task = (TerraTask*)raw;\n");
+        append_fprintf(gen,
+                       "    __terra_spawn_args_%d* args = (__terra_spawn_args_%d*)task->args;\n",
+                       id, id);
+        append_str(gen, "    (void)args;\n");
+        if (worker->as.fn.ret_type != NULL) {
+            append_str(gen, "    task->result = terra_alloc(sizeof(");
+            append_return_type(gen, worker->as.fn.ret_type);
+            append_str(gen, "));\n");
+            append_str(gen, "    if(task->result == NULL) return;\n");
+            append_str(gen, "    *(");
+            append_return_type(gen, worker->as.fn.ret_type);
+            append_str(gen, "*)task->result = ");
+        } else {
+            append_str(gen, "    ");
+        }
+    } else {
+        append_fprintf(gen,
+                       "    __terra_spawn_args_%d* args = (__terra_spawn_args_%d*)raw;\n",
+                       id, id);
+        append_str(gen, "    ");
+    }
     append_function_ident(gen, worker->as.fn.name);
     append_str(gen, "(");
     for (size_t i = 0; i < count; i++) {
@@ -5102,6 +5234,7 @@ static void spawn_emit(c99_codegen *gen, tess_expr *call) {
         append_fprintf(gen, "args->a%zu", i);
     }
     append_str(gen, ");\n}\n");
+
     append_fprintf(gen, "static void __terra_spawn_drop_%d(void* raw) {\n", id);
     append_fprintf(gen,
                    "    __terra_spawn_args_%d* args = (__terra_spawn_args_%d*)raw;\n",
@@ -5116,6 +5249,8 @@ static void spawn_emit(c99_codegen *gen, tess_expr *call) {
             append_fprintf(gen, "    %s_rc_release(&args->a%zu);\n", type, i);
     }
     append_str(gen, "}\n");
+    (void)args;
+    (void)arg_count;
 }
 
 static void spawn_walk_expr(c99_codegen *gen, tess_expr *e) {
@@ -5124,9 +5259,19 @@ static void spawn_walk_expr(c99_codegen *gen, tess_expr *e) {
         case TESS_EXPR_CALL:
             if (e->as.call.callee != NULL &&
                 e->as.call.callee->kind == TESS_EXPR_IDENT &&
-                e->as.call.callee->as.ident != NULL &&
-                strcmp(e->as.call.callee->as.ident, "spawn") == 0)
-                spawn_emit(gen, e);
+                e->as.call.callee->as.ident != NULL) {
+                if (strcmp(e->as.call.callee->as.ident, "spawn") == 0 &&
+                    e->as.call.arg_count > 0) {
+                    spawn_emit_site(gen, e,
+                        find_fn_decl(gen, e->as.call.args[0]->as.ident),
+                        e->as.call.args + 1, e->as.call.arg_count - 1);
+                } else {
+                    tess_stmt *async_fn = async_fn_of_call(gen, e);
+                    if (async_fn != NULL)
+                        spawn_emit_site(gen, e, async_fn, e->as.call.args,
+                                        e->as.call.arg_count);
+                }
+            }
             spawn_walk_expr(gen, e->as.call.callee);
             for (size_t i = 0; i < e->as.call.arg_count; i++)
                 spawn_walk_expr(gen, e->as.call.args[i]);
@@ -6095,11 +6240,13 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             );
         append_str(gen,
             "typedef struct TerraThread {\n"
+            "    size_t magic;\n"
             "    pthread_t id;\n"
             "    void* args;\n"
             "    void (*run)(void*);\n"
             "    void (*drop)(void*);\n"
             "} TerraThread;\n"
+            "#define TERRA_THREAD_MAGIC ((size_t)0x54485244)\n"
             "static void* terra_thread_main(void* raw){\n"
             "    TerraThread* t = (TerraThread*)raw;\n"
             "    terra_thread_register();\n"
@@ -6111,6 +6258,7 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static void* terra_spawn(void (*run)(void*), void (*drop)(void*), void* args, size_t size){\n"
             "    TerraThread* t = (TerraThread*)terra_alloc(sizeof *t);\n"
             "    if(t == NULL) return NULL;\n"
+            "    t->magic = TERRA_THREAD_MAGIC;\n"
             "    t->run = run;\n"
             "    t->drop = drop;\n"
             "    t->args = terra_alloc(size == 0 ? 1 : size);\n"
@@ -6121,8 +6269,59 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "}\n"
             "TERRA_MAYBE_UNUSED static void terra_join(void* handle){\n"
             "    if(handle == NULL) return;\n"
+            "    if(((TerraThread*)handle)->magic != TERRA_THREAD_MAGIC) terra_panic(\"wait() on a non-thread handle\");\n"
             "    pthread_join(((TerraThread*)handle)->id, NULL);\n"
             "}\n"
+            "typedef struct TerraTask {\n"
+            "    size_t magic;\n"
+            "    pthread_t id;\n"
+            "    void (*run)(void*);\n"
+            "    void (*drop)(void*);\n"
+            "    void* args;\n"
+            "    void* result;\n"
+            "    int waited;\n"
+            "} TerraTask;\n"
+            "#define TERRA_TASK_MAGIC ((size_t)0x5441534B)\n"
+            "static void* terra_task_main(void* raw){\n"
+            "    TerraTask* t = (TerraTask*)raw;\n"
+            "    terra_thread_register();\n"
+            "    t->run(t);\n"
+            "    if(t->drop != NULL) t->drop(t->args);\n"
+            "    terra_thread_unregister();\n"
+            "    return NULL;\n"
+            "}\n"
+            );
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static void* terra_task_start(void (*run)(void*), void (*drop)(void*), void* args, size_t size){\n"
+            "    TerraTask* t = (TerraTask*)terra_alloc(sizeof *t);\n"
+            "    if(t == NULL) return NULL;\n"
+            "    t->magic = TERRA_TASK_MAGIC;\n"
+            "    t->waited = 0;\n"
+            "    t->run = run;\n"
+            "    t->drop = drop;\n"
+            "    t->result = NULL;\n"
+            "    t->args = terra_alloc(size == 0 ? 1 : size);\n"
+            "    if(t->args == NULL) return NULL;\n"
+            "    if(size != 0) memcpy(t->args, args, size);\n"
+            "    if(pthread_create(&t->id, NULL, terra_task_main, t) != 0) return NULL;\n"
+            "    return t;\n"
+            "}\n"
+            "TERRA_MAYBE_UNUSED static void* terra_task_wait(void* handle){\n"
+            "    if(handle == NULL) return NULL;\n"
+            "    TerraTask* t = (TerraTask*)handle;\n"
+            "    if(t->magic != TERRA_TASK_MAGIC) terra_panic(\"await on a non-task value\");\n"
+            "    if(t->waited) terra_panic(\"task awaited twice\");\n"
+            "    t->waited = 1;\n"
+            "    pthread_join(t->id, NULL);\n"
+            "    return t->result;\n"
+            "}\n"
+            "TERRA_MAYBE_UNUSED static void* terra_task_get(void* handle, size_t size){\n"
+            "    (void)size;\n"
+            "    void* result = terra_task_wait(handle);\n"
+            "    if(result == NULL) terra_panic(\"task produced no result\");\n"
+            "    return result;\n"
+            "}\n"
+            "#define TERRA_AWAIT(task, type) (*(type*)terra_task_get((task), sizeof(type)))\n"
             "typedef struct TerraChannelNode { struct TerraChannelNode* next; size_t size; unsigned char data[]; } TerraChannelNode;\n"
             "typedef struct TerraChannel { pthread_mutex_t lock; pthread_cond_t cond; TerraChannelNode* head; TerraChannelNode* tail; } TerraChannel;\n"
             "TERRA_MAYBE_UNUSED static void* terra_channel_new(void){\n"

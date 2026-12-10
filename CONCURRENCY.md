@@ -49,9 +49,10 @@ fn main() {
 ```
 
 - `async fn` returns a task handle; `await` suspends until it finishes.
-- First implementation: tasks run on a thread pool, so `await` is a join and
-  `async` is a scheduling annotation, not a state machine. This is simple and
-  correct but does not give single-threaded concurrency.
+- First implementation (done): an `async fn` call starts a task on a thread,
+  so `await` is a join and `async` is a scheduling annotation, not a state
+  machine. This is simple and correct but does not give single-threaded
+  concurrency. Task handles carry a magic tag, and awaiting one twice panics.
 - Later: lower `async fn` to a coroutine/state machine and run many tasks on
   one thread with an event loop (epoll/kqueue), which is what scales for I/O.
 - Cancellation, timeouts and error propagation are part of the task type

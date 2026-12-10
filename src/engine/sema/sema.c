@@ -37,6 +37,7 @@ typedef struct {
     const char *array_type;
     const char *atomic_type; /* declared atomic[T] type, if any */
     const char *channel_type; /* declared channel[T] type, if any */
+    const char *task_type;    /* declared task[T] type, if any */
     bool is_parameter;
     bool is_const;
     bool used;           /* read at least once, for the unused-variable lint */
@@ -145,6 +146,7 @@ typedef struct {
     bool variadic;
     bool external;
     bool requires_unsafe;
+    bool is_async;      /* declared with `async fn` */
     bool from_header;   /* auto-imported: C checks the real prototype */
 } tess_fn_entry;
 
@@ -871,6 +873,7 @@ static bool fn_table_add(tess_fn_table *t, const char *module, const char *name,
     t->items[t->count].variadic = variadic;
     t->items[t->count].external = external;
     t->items[t->count].requires_unsafe = requires_unsafe;
+    t->items[t->count].is_async = false;
     t->items[t->count].from_header = false;
     t->count++;
     return true;
@@ -1050,6 +1053,7 @@ static const char *array_type_of_expr(tess_sema *s, tess_expr *e) {
 
 static tess_type infer_expr_type(tess_sema *s, tess_expr *e);
 static const char *channel_type_of_expr(tess_sema *s, tess_expr *e);
+static const char *task_type_of_expr(tess_sema *s, tess_expr *e);
 
 /* True when a slice expression points into storage whose lifetime ends with
  * the current function. Safe mode must not let that descriptor escape. */
@@ -1204,8 +1208,9 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                 tess_fn_entry *fn = fn_table_find(
                     &s->fns, NULL, e->as.call.callee->as.ident);
                 if (fn != NULL)
-                    return fn->ret_type == NULL ? TYPE_NULL :
-                           type_from_name(s, fn->ret_type, NULL);
+                    return fn->is_async ? TYPE_POINTER
+                        : fn->ret_type == NULL ? TYPE_NULL
+                                               : type_from_name(s, fn->ret_type, NULL);
                 sym_entry *sym = scope_lookup(s->scope, e->as.call.callee->as.ident);
                 if (sym != NULL && sym->kind == SYM_BUILTIN) {
                     const char *name = e->as.call.callee->as.ident;
@@ -1299,6 +1304,11 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
             return TYPE_INT; // Default
         }
         case TESS_EXPR_UNARY: {
+            if (e->as.unary.op == TESS_UN_AWAIT) {
+                const char *task = task_type_of_expr(s, e->as.unary.operand);
+                return task != NULL ? type_from_name(s, task, NULL)
+                                    : TYPE_NULL;
+            }
             if (e->as.unary.op == TESS_UN_ADDRESS) return TYPE_POINTER;
             if (e->as.unary.op == TESS_UN_DEREFERENCE) return TYPE_INT;
             /* Logical NOT always returns bool, regardless of operand type */
@@ -1859,6 +1869,25 @@ static const char *atomic_type_of_expr(tess_sema *s, tess_expr *e) {
         if (field != NULL && field->type != NULL &&
             strncmp(field->type, "atomic[", 7) == 0)
             return field->type;
+    }
+    return NULL;
+}
+
+/* Element type T of a `task[T]` expression (a task variable or a call to an
+ * async function), or NULL. */
+static const char *task_type_of_expr(tess_sema *s, tess_expr *e) {
+    if (s == NULL || e == NULL) return NULL;
+    if (e->kind == TESS_EXPR_IDENT) {
+        sym_entry *sym = scope_lookup(s->scope, e->as.ident);
+        return sym != NULL ? sym->task_type : NULL;
+    }
+    if (e->kind == TESS_EXPR_CALL && e->as.call.callee != NULL &&
+        e->as.call.callee->kind == TESS_EXPR_IDENT) {
+        tess_fn_entry *fn = fn_table_find(&s->fns, NULL,
+                                          e->as.call.callee->as.ident);
+        if (fn != NULL && fn->is_async && fn->ret_type != NULL &&
+            strcmp(fn->ret_type, "null") != 0)
+            return fn->ret_type;
     }
     return NULL;
 }
@@ -3220,6 +3249,10 @@ static bool check_stmt(tess_sema *s, tess_stmt *st) {
                         : record_name_of_expr(s, value);
                     if (record_name != NULL)
                         scope_lookup_own(s->scope, target->as.ident)->record_name = record_name;
+                    const char *task_element = task_type_of_expr(s, value);
+                    if (task_element != NULL)
+                        scope_lookup_own(s->scope, target->as.ident)->task_type =
+                            task_element;
                     if (st->as.assign.declared_type != NULL &&
                         strncmp(st->as.assign.declared_type, "atomic[", 7) == 0)
                         scope_lookup_own(s->scope, target->as.ident)->atomic_type =
@@ -5137,16 +5170,20 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
                 break;
             }
         }
-        if (!s.failed && !fn_table_add(&s.fns, NULL, st->as.fn.name,
-                                       st->as.fn.ret_type,
-                                       st->as.fn.params,
-                                       st->as.fn.param_count,
-                                       st->as.fn.variadic,
-                                       st->as.fn.external,
-                                       st->as.fn.is_unsafe ||
-                                       stmt_contains_unsafe(st->as.fn.fn_body)))
+        if (!s.failed && fn_table_add(&s.fns, NULL, st->as.fn.name,
+                                      st->as.fn.ret_type,
+                                      st->as.fn.params,
+                                      st->as.fn.param_count,
+                                      st->as.fn.variadic,
+                                      st->as.fn.external,
+                                      st->as.fn.is_unsafe ||
+                                      stmt_contains_unsafe(st->as.fn.fn_body))) {
+            tess_fn_entry *entry = fn_table_find(&s.fns, NULL, st->as.fn.name);
+            if (entry != NULL) entry->is_async = st->as.fn.is_async;
+        } else if (!s.failed) {
             report(&s, st->start, st->end,
                    "out of memory while declaring function");
+        }
     }
     for (size_t i = 0; i < program->count && !s.failed; i++) {
         check_stmt(&s, program->items[i]);

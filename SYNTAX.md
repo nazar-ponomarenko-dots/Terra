@@ -202,6 +202,29 @@ for x in items { }       // iterate over an array, slice or string
   compatibility.
 - Iterating a string yields one-character strings, byte by byte.
 
+### `async` and `await`
+
+```t
+async fn compute(n: int) -> int {
+    return n * n;
+}
+
+fn main() {
+    let task = compute(7);   // starts the task on a thread
+    let value = await task;  // waits and yields the result
+    put(value);
+}
+```
+
+- `async fn` declares a task function; calling it starts the task and returns
+  a handle.
+- `await handle` waits for the task and evaluates to its result. For a
+  function without a return type it is used as a statement
+  (`await announce("done");`).
+- Awaiting a task twice panics. `wait(handle)` is for `spawn` handles,
+  `await` for tasks.
+- Tasks run on real threads; there is no event-loop scheduler yet.
+
 ### `parallel for`
 
 ```t

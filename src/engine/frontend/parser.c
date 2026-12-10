@@ -1189,6 +1189,19 @@ static tess_expr *parse_unary(tess_parser *p) {
 
 static tess_expr *parse_unary_impl(tess_parser *p) {
     tess_unary_op op;
+    /* `await` is contextual, so it stays usable as an ordinary name. */
+    if (p->cur.kind == TESS_TOK_IDENT && token_is_word(p, p->cur, "await") &&
+        p->next.kind != TESS_TOK_SEMI && p->next.kind != TESS_TOK_EOF) {
+        uint32_t start = (uint32_t)p->cur.start;
+        advance(p);
+        tess_expr *operand = parse_unary(p);
+        if (operand == NULL) return NULL;
+        tess_expr *e = new_expr(p, TESS_EXPR_UNARY, start, operand->end);
+        if (e == NULL) return NULL;
+        e->as.unary.op = TESS_UN_AWAIT;
+        e->as.unary.operand = operand;
+        return e;
+    }
     switch (p->cur.kind) {
         case TESS_TOK_BANG: op = TESS_UN_NOT; break;
         case TESS_TOK_MINUS: op = TESS_UN_NEG; break;
@@ -2521,6 +2534,12 @@ tess_program *tess_parse_fix(const char *src, size_t len, const char *path,
         tess_stmt *stmt = NULL;
         if (p.cur.kind == TESS_TOK_KW_IMPORT) {
             stmt = parse_import(&p);
+        } else if (p.cur.kind == TESS_TOK_IDENT &&
+                   token_is_word(&p, p.cur, "async") &&
+                   p.next.kind == TESS_TOK_KW_FN) {
+            advance(&p);
+            stmt = parse_fn(&p, false);
+            if (stmt != NULL) stmt->as.fn.is_async = true;
         } else if (p.cur.kind == TESS_TOK_KW_FN) {
             stmt = parse_fn(&p, false);
         } else if (p.cur.kind == TESS_TOK_KW_EXTERN) {

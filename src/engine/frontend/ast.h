@@ -120,6 +120,7 @@ struct tess_stmt {
             bool external; /* declaration provided by a C library */
             bool variadic; /* C-style trailing `...` */
             bool is_unsafe; /* declared with `unsafe fn` */
+            bool is_async;  /* declared with `async fn` */
             bool explicit_fn; /* declared with `fn` */
         } fn;
         struct {
@@ -192,7 +193,8 @@ typedef enum {
     TESS_UN_NOT,
     TESS_UN_BIT_NOT,
     TESS_UN_ADDRESS,
-    TESS_UN_DEREFERENCE
+    TESS_UN_DEREFERENCE,
+    TESS_UN_AWAIT
 } tess_unary_op;
 
 struct tess_expr {
