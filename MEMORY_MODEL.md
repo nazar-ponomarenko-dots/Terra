@@ -142,9 +142,10 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   `weak(x)` creates a non-owning reference and `strong(w)` upgrades it,
   returning null after finalization. Storage itself is not reclaimed early
   (the region arena owns it until exit), so a stale uncounted pointer can
-  never dangle. Known gap: record copies and value containers holding class
-  references are not counted yet. Acceptance: LSan/Valgrind clean on every
-  example (done), acyclic graphs finalized before exit (done).
+  never dangle. Known gaps: record copies and value containers holding class
+  references are not counted yet, and a `strong(w)` upgrade used only inside a
+  larger expression keeps its reference until exit. Acceptance: LSan/Valgrind
+  clean on every example (done), acyclic graphs finalized before exit (done).
 - **M4: cycle collector (done, explicit).** `collect()` runs trial deletion
   over the registry of counted objects. RC counts act as roots: after every
   internal edge is subtracted, an object with a positive remainder is
