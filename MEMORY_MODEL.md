@@ -1,11 +1,12 @@
 # Terra Memory Model
 
-Status: **direction chosen; first stage implemented.** The process-lifetime
-region arena (M1) is implemented in the generated runtime. Reference counting,
-weak references, cycle collection and strict ownership (M2-M5) are still
-proposed design, not implemented. Today Terra has no ownership model and no
-garbage collector, so this document is the single place to check later work
-against.
+Status: **direction chosen; first two stages started.** The process-lifetime
+region arena (M1) is implemented in the generated runtime, and the reference
+counting bookkeeping (M2) is in progress: counted allocations, retain/release
+helpers and ownership tracking of locals exist, while early reclamation,
+`weak` references, cycle collection and strict ownership are still proposed.
+Terra has no garbage collector, so this document is the single place to check
+later work against.
 
 ## Goal
 
@@ -126,10 +127,16 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   interop stays outside the arena. Trade-off: a long-running program retains
   memory until exit. Acceptance: LSan clean on every example (checked by the
   `e2e_*_leakcheck` tests on Linux).
-- **M2: ARC and `weak`.** Header, retain/release at every copy/scope exit,
-  `deinit` per class, weak upgrade/downgrade. The arena remains for string data
-  that has no owner. Acceptance: LSan/Valgrind clean on every example, acyclic
-  graphs reclaimed before exit. Cycles leak by construction.
+- **M2: ARC and `weak` (in progress).** Done: a count plus sentinel lives in
+  the alignment padding in front of each class allocation (`terra_rc_alloc`,
+  `terra_rc_retain`, `terra_rc_release`), and the code generator tracks which
+  locals own a reference: it releases on overwrite and at scope exit, and
+  transfers ownership on `return`. Because field stores do not retain yet and
+  release never frees, this stage is safe by construction (an object is never
+  reclaimed early) but does not reclaim memory early either. Remaining: count
+  field stores, emit `deinit` per class, reclaim at count zero, and add
+  `weak` upgrade/downgrade. Acceptance: LSan/Valgrind clean on every example,
+  acyclic graphs reclaimed before exit.
 - **M3: escape analysis.** Non-escaping class objects on the stack,
   retain/release elision, slices checked against owner lifetimes. Acceptance:
   counters show zero retain/release for non-escaping cases; same e2e output.

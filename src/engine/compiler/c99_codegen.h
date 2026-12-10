@@ -29,6 +29,11 @@ typedef struct {
     char **module_targets;
     size_t module_alias_count;
     size_t module_alias_cap;
+    char **owned_names;       // Locals owning a reference-counted object
+    char **owned_classes;     // Their class names
+    char *owned_released;     // 1 once the reference was released
+    size_t owned_count;
+    size_t owned_cap;
     const char *module;        // Module key when generating an imported module
     unsigned long long runtime_used; // Bitmask of runtime helpers the output references
     bool in_function;          // Currently inside a top-level fn or method body
