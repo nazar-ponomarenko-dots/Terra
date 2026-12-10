@@ -156,6 +156,14 @@ static bool append_str(c99_codegen *gen, const char *str) {
 /**
  * @brief Internal helper: append formatted string
  */
+#if defined(__GNUC__) || defined(__clang__)
+#define TERRA_PRINTF_LIKE(fmt, args) __attribute__((format(printf, fmt, args)))
+#else
+#define TERRA_PRINTF_LIKE(fmt, args)
+#endif
+
+static bool append_fprintf(c99_codegen *gen, const char *format, ...)
+    TERRA_PRINTF_LIKE(2, 3);
 static bool append_fprintf(c99_codegen *gen, const char *format, ...) {
     if (!gen || !format) return false;
     

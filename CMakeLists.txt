@@ -19,10 +19,35 @@ option(TERRA_NATIVE_OPT
 option(TERRA_SANITIZE
        "Build the compiler and tests with AddressSanitizer and UBSan"
        OFF)
-if(TERRA_SANITIZE AND NOT MSVC)
-    add_compile_options(-fsanitize=address,undefined
+option(TERRA_SANITIZE_THREAD "Build the compiler and tests with ThreadSanitizer" OFF)
+option(TERRA_SANITIZE_MEMORY "Build the compiler and tests with MemorySanitizer" OFF)
+set(TERRA_SANITIZER_SET "")
+if(TERRA_SANITIZE)
+    set(TERRA_SANITIZER_SET "address,undefined")
+elseif(TERRA_SANITIZE_THREAD)
+    set(TERRA_SANITIZER_SET "thread")
+elseif(TERRA_SANITIZE_MEMORY)
+    set(TERRA_SANITIZER_SET "memory")
+endif()
+if(NOT TERRA_SANITIZER_SET STREQUAL "" AND NOT MSVC)
+    add_compile_options(-fsanitize=${TERRA_SANITIZER_SET}
                         -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
-    add_link_options(-fsanitize=address,undefined)
+    add_link_options(-fsanitize=${TERRA_SANITIZER_SET})
+endif()
+
+# Extra warnings beyond -Wall -Wextra -Wpedantic. Kept opt-in so the default
+# build stays fast and portable; CI enables it.
+option(TERRA_STRICT_WARNINGS
+       "Enable an additional, curated set of compiler warnings"
+       OFF)
+if(TERRA_STRICT_WARNINGS AND NOT MSVC)
+    add_compile_options(-Wshadow -Wformat=2 -Wstrict-prototypes
+                        -Wmissing-prototypes -Wmissing-declarations
+                        -Wcast-align -Wpointer-arith -Wvla
+                        -Wdouble-promotion -Wimplicit-fallthrough)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+        add_compile_options(-Wnull-dereference)
+    endif()
 endif()
 if(TERRA_NATIVE_OPT AND NOT MSVC AND NOT APPLE)
     add_compile_options(-O3 -march=native -flto -funroll-loops

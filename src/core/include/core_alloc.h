@@ -4,6 +4,8 @@
 #include <stddef.h>
 
 void *core_alloc(size_t bytes);
+/* Allocate a NUL-terminated copy of `s`; NULL when `s` is NULL or on OOM. */
+char *core_strdup(const char *s);
 void *core_realloc(void *ptr, size_t old_bytes, size_t new_bytes);
 void core_free(void *ptr);
 

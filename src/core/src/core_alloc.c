@@ -194,4 +194,13 @@ size_t core_heap_capacity(void) {
     return 0;
 }
 
+char *core_strdup(const char *s) {
+    if (s == NULL) return NULL;
+    size_t n = strlen(s) + 1;
+    char *copy = core_alloc(n);
+    if (copy == NULL) return NULL;
+    memcpy(copy, s, n);
+    return copy;
+}
+
 #endif

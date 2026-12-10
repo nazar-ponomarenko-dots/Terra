@@ -239,6 +239,8 @@ static bool db_grow(dbuf *b, size_t extra) {
 }
 
 static bool db_putn(dbuf *b, const char *s, size_t n) {
+    if (n == 0) return true;
+    if (s == NULL) return false;
     if (!db_grow(b, n)) return false;
     memcpy(b->data + b->len, s, n);
     b->len += n;
@@ -787,7 +789,8 @@ core_located *core_locate(const char *src, size_t srclen, core_span span,
 
     /* Window long lines on both sides of the caret: a diagnostic must never
      * dump a 200 KB source line into a terminal. */
-    bool windowed = target >= CORE_WINDOW || ncells > 4u * CORE_WINDOW;
+    bool windowed = target >= CORE_WINDOW ||
+                    ncells > (size_t)4 * (size_t)CORE_WINDOW;
     size_t cut = 0;
     if (windowed) {
         cut = target > (CORE_WINDOW - 10u) ? target - (CORE_WINDOW - 10u) : 0;

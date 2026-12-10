@@ -1,0 +1,25 @@
+---
+# Static analysis profile for the project. Run:
+#   cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+#   clang-tidy -p build $(find src -name '*.c')
+#
+# The enabled families look for defects (static analyzer, bugprone, cert,
+# performance). Checks that only produce noise for this codebase are disabled
+# in the list below; everything else must stay clean.
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-branch-clone,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-not-null-terminated-result,
+  -bugprone-sizeof-expression,
+  cert-*,
+  -cert-err33-c,
+  performance-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  -clang-analyzer-security.VAList
+WarningsAsErrors: ''
+HeaderFilterRegex: '^src/'
+FormatStyle: none

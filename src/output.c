@@ -1,3 +1,4 @@
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp)
 #define _POSIX_C_SOURCE 200809L
 
 #include "output.h"
@@ -41,6 +42,8 @@ static size_t strip_ansi(const char *src, char *dst, size_t cap) {
     return o;
 }
 
+static void emit(FILE *stream, const char *fmt, va_list ap)
+    TERRA_PRINTF_LIKE(2, 0);
 static void emit(FILE *stream, const char *fmt, va_list ap) {
     if (terra_colors_enabled(stream)) {
         vfprintf(stream, fmt, ap);
@@ -53,7 +56,13 @@ static void emit(FILE *stream, const char *fmt, va_list ap) {
         vfprintf(stream, fmt, ap);
         return;
     }
+    /* `plain` is `fmt` with ANSI escapes removed; escapes never contain a
+     * '%' conversion, so it is still a valid format string, but not a
+     * literal. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
     vfprintf(stream, plain, ap);
+#pragma GCC diagnostic pop
 }
 
 void terra_out(const char *s) {

@@ -35,6 +35,16 @@ static char *render_trim(core_json_value *v) {
     return out;
 }
 
+static void test_strdup(void) {
+    char input[] = "terra";
+    char *copy = core_strdup(input);
+    check(copy != NULL && strcmp(copy, "terra") == 0,
+          "core_strdup copies the string");
+    check(copy != input, "core_strdup returns a fresh buffer");
+    core_free(copy);
+    check(core_strdup(NULL) == NULL, "core_strdup(NULL) is NULL");
+}
+
 static void test_crc(void) {
     check(core_crc32((const unsigned char *)"123456789", 9) == 0xCBF43926u,
           "crc32 known value");
@@ -449,6 +459,7 @@ static void test_diagnostics_misc(void) {
 }
 
 int main(void) {
+    test_strdup();
     test_crc();
     test_json_controls();
     test_json_strings();

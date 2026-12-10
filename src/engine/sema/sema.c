@@ -546,10 +546,11 @@ typedef struct {
 
 /* Levenshtein distance, giving up once every path exceeds `cap`. */
 static size_t edit_distance_capped(const char *a, const char *b, size_t cap) {
+    if (a == NULL || b == NULL) return cap + 1;
     size_t la = strlen(a), lb = strlen(b);
     if (la >= 128 || lb >= 128) return cap + 1;
     if (la > lb + cap || lb > la + cap) return cap + 1;
-    size_t prev[128], cur[128];
+    size_t prev[128] = {0}, cur[128] = {0};
     for (size_t j = 0; j <= lb; j++) prev[j] = j;
     for (size_t i = 1; i <= la; i++) {
         cur[0] = i;
@@ -740,9 +741,8 @@ static bool module_table_add(tess_module_table *t, const char *alias,
         if (strcmp(t->items[i].alias, alias) == 0) {
             /* An explicit import may rebind a built-in registration. */
             if (t->items[i].builtin && !builtin) {
-                char *m = core_alloc(strlen(module) + 1);
+                char *m = core_strdup(module);
                 if (m == NULL) return false;
-                strcpy(m, module);
                 core_free(t->items[i].module);
                 t->items[i].module = m;
                 t->items[i].builtin = false;
@@ -761,15 +761,13 @@ static bool module_table_add(tess_module_table *t, const char *alias,
         t->items = arr;
         t->cap = cap;
     }
-    char *a = core_alloc(strlen(alias) + 1);
-    char *m = core_alloc(strlen(module) + 1);
+    char *a = core_strdup(alias);
+    char *m = core_strdup(module);
     if (a == NULL || m == NULL) {
         core_free(a);
         core_free(m);
         return false;
     }
-    strcpy(a, alias);
-    strcpy(m, module);
     t->items[t->count].alias = a;
     t->items[t->count].module = m;
     t->items[t->count].builtin = builtin;
@@ -841,19 +839,18 @@ static bool fn_table_add(tess_fn_table *t, const char *module, const char *name,
         for (size_t i = 0; i < param_count; i++) {
             const char *ptype = params != NULL ? params[i].type : NULL;
             if (ptype != NULL) {
-                pt[i] = core_alloc(strlen(ptype) + 1);
+                pt[i] = core_strdup(ptype);
                 if (pt[i] == NULL) {
                     for (size_t j = 0; j < i; j++) core_free(pt[j]);
                     core_free(pt);
                     return false;
                 }
-                strcpy(pt[i], ptype);
             }
         }
     }
-    char *n = core_alloc(strlen(name) + 1);
-    char *r = ret_type == NULL ? NULL : core_alloc(strlen(ret_type) + 1);
-    char *m = module == NULL ? NULL : core_alloc(strlen(module) + 1);
+    char *n = core_strdup(name);
+    char *r = ret_type == NULL ? NULL : core_strdup(ret_type);
+    char *m = module == NULL ? NULL : core_strdup(module);
     if (n == NULL || (ret_type != NULL && r == NULL) ||
         (module != NULL && m == NULL)) {
         if (pt != NULL) {
@@ -862,9 +859,6 @@ static bool fn_table_add(tess_fn_table *t, const char *module, const char *name,
         }
         core_free(n); core_free(r); core_free(m); return false;
     }
-    strcpy(n, name);
-    if (r != NULL) strcpy(r, ret_type);
-    if (m != NULL) strcpy(m, module);
     t->items[t->count].module = m;
     t->items[t->count].name = n;
     t->items[t->count].ret_type = r;
@@ -1200,7 +1194,8 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                 }
             }
             /* Built-in function calls */
-            if (e->as.call.callee->kind == TESS_EXPR_IDENT) {
+            if (e->as.call.callee != NULL &&
+                e->as.call.callee->kind == TESS_EXPR_IDENT) {
                 tess_fn_entry *fn = fn_table_find(
                     &s->fns, NULL, e->as.call.callee->as.ident);
                 if (fn != NULL)
@@ -1224,7 +1219,8 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                     }
                     if (strcmp(name, "collect") == 0) return TYPE_NULL;
                 }
-            } else if (e->as.call.callee->kind == TESS_EXPR_MEMBER &&
+            } else if (e->as.call.callee != NULL &&
+                       e->as.call.callee->kind == TESS_EXPR_MEMBER &&
                        e->as.call.callee->as.member.object != NULL) {
                 tess_class *cls = receiver_class(
                     s, e->as.call.callee->as.member.object);
@@ -4215,6 +4211,7 @@ static flow_interval flow_mul_iv(flow_interval a, flow_interval b) {
 static flow_interval flow_div_iv(flow_interval a, flow_interval b) {
     if (!a.known || !b.known) return flow_top();
     if (b.lo <= 0 && b.hi >= 0) return flow_top(); /* zero is possible */
+    if (b.lo == 0 || b.hi == 0) return flow_top();
     terra_wide q[4] = {( terra_wide)a.lo / b.lo, (terra_wide)a.lo / b.hi,
                     (terra_wide)a.hi / b.lo, (terra_wide)a.hi / b.hi};
     terra_wide lo = q[0], hi = q[0];

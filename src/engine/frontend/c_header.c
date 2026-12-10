@@ -587,7 +587,6 @@ static bool scan_tokens(const tok *toks, size_t count, tess_c_header_set *set) {
                 if (transparent_extern) {
                     /* End of the extern wrapper: the closing brace does not
                      * finish a prototype. */
-                    transparent_extern = false;
                     i++;
                     start = i;
                     parse_this = false;

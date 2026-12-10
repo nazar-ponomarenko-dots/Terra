@@ -214,14 +214,29 @@ ctest --test-dir build -L unit               # lexer, parser, sema, codegen, own
 ctest --test-dir build -L integration        # e2e examples, CLI, robustness, freestanding
 ```
 
-A sanitizer build (AddressSanitizer + UndefinedBehaviorSanitizer) is one option
-away:
+Sanitizer builds are one option away (pick one):
 
 ```bash
+# AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer
 cmake -S . -B build-asan -G Ninja -DTERRA_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-asan
-ctest --test-dir build-asan --output-on-failure
+# ThreadSanitizer
+cmake -S . -B build-tsan -G Ninja -DTERRA_SANITIZE_THREAD=ON -DCMAKE_BUILD_TYPE=Debug
+# MemorySanitizer
+cmake -S . -B build-msan -G Ninja -DTERRA_SANITIZE_MEMORY=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-asan && ctest --test-dir build-asan --output-on-failure
 ```
+
+Static analysis uses the project profile in `.clang-tidy`:
+
+```bash
+cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+clang-tidy -p build $(find src -name '*.c')
+scan-build --status-bugs ninja -C build
+```
+
+`-DTERRA_STRICT_WARNINGS=ON` adds a curated warning set on top of
+`-Wall -Wextra -Wpedantic` (shadowing, format checking, prototypes, casts,
+VLAs, implicit fallthrough, and null dereference on Clang).
 
 The e2e suite compiles every example in normal, `--safe`, `--verify` and
 `--strict-ownership` modes, and a subset also runs the generated C under

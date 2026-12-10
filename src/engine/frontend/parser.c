@@ -538,7 +538,6 @@ static bool parse_int_token(tess_parser *p, tess_token tok, int64_t *out) {
     } else if (n >= 2 && buf[0] == '0' && (buf[1] == 'b' || buf[1] == 'B')) {
         base = 2;
         memmove(buf, buf + 2, n - 1);
-        n -= 2;
     }
     long long value = strtoll(buf, &end, base);
     if (errno == ERANGE || end == buf || *end != '\0') {
@@ -2193,7 +2192,7 @@ static tess_stmt *parse_import(tess_parser *p) {
 
 static tess_stmt *parse_fn(tess_parser *p, bool external) {
     uint32_t start = (uint32_t)p->cur.start;
-    uint32_t end = (uint32_t)p->cur.end;
+    uint32_t end;
     bool explicit_fn = false;
     if (external) {
         advance(p); /* `extern` */

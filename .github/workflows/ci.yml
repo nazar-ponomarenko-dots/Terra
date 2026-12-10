@@ -38,8 +38,8 @@ jobs:
       - name: Full test suite
         run: ctest --test-dir build -j 2 --output-on-failure
 
-  sanitizers:
-    name: ASan + UBSan (clang)
+  strict-warnings:
+    name: strict warnings
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,11 +49,61 @@ jobs:
         env:
           CC: clang
           CXX: clang++
-        run: cmake -S . -B build-asan -G Ninja -DTERRA_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S . -B build -G Ninja -DTERRA_STRICT_WARNINGS=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build -j 2 --output-on-failure
+
+  sanitizers:
+    name: sanitizer (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: address+undefined
+            flag: TERRA_SANITIZE=ON
+          - name: thread
+            flag: TERRA_SANITIZE_THREAD=ON
+          - name: memory
+            flag: TERRA_SANITIZE_MEMORY=ON
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: cmake -S . -B build-asan -G Ninja -D${{ matrix.flag }} -DCMAKE_BUILD_TYPE=Debug
       - name: Build
         run: cmake --build build-asan
       - name: Test
         env:
           ASAN_OPTIONS: halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1
+          TSAN_OPTIONS: halt_on_error=1
+          MSAN_OPTIONS: halt_on_error=1
         run: ctest --test-dir build-asan -j 2 --output-on-failure
+
+  static-analysis:
+    name: static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang clang-tidy clang-tools
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: Build
+        run: cmake --build build
+      - name: clang-tidy
+        run: clang-tidy -p build $(find src -name '*.c' | sort)
+      - name: Clang static analyzer
+        run: |
+          cmake -S . -B build-scan -G Ninja
+          scan-build --status-bugs ninja -C build-scan

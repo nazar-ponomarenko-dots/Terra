@@ -11,3 +11,4 @@ compile_commands.json
 terra-output.txt
 build-asan/
 build-gcc/
+build-*/

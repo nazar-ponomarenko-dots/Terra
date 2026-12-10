@@ -25,6 +25,14 @@ extern char **environ;
 
 /* Progress messages go to stdout by default, but they must never mix into the
  * generated C when the caller asked for --stdout output. */
+#if defined(__GNUC__) || defined(__clang__)
+#define TERRA_PRINTF_LIKE(fmt, args) __attribute__((format(printf, fmt, args)))
+#else
+#define TERRA_PRINTF_LIKE(fmt, args)
+#endif
+
+static void progress(bool to_stdout, const char *fmt, ...)
+    TERRA_PRINTF_LIKE(2, 3);
 static void progress(bool to_stdout, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -42,6 +50,8 @@ static void progress(bool to_stdout, const char *fmt, ...) {
     va_end(ap);
 }
 
+static void progress_line(bool to_stdout, const char *fmt, ...)
+    TERRA_PRINTF_LIKE(2, 3);
 static void progress_line(bool to_stdout, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
