@@ -1217,6 +1217,12 @@ static tess_type infer_expr_type(tess_sema *s, tess_expr *e) {
                     if (strcmp(name, "join") == 0) return TYPE_STR;
                     if (strcmp(name, "int_from_str") == 0 ||
                         strcmp(name, "float_from_str") == 0) return TYPE_BOOL;
+                    if (strcmp(name, "weak") == 0 || strcmp(name, "strong") == 0) {
+                        if (e->as.call.arg_count == 1)
+                            return infer_expr_type(s, e->as.call.args[0]);
+                        return TYPE_NULL;
+                    }
+                    if (strcmp(name, "collect") == 0) return TYPE_NULL;
                 }
             } else if (e->as.call.callee->kind == TESS_EXPR_MEMBER &&
                        e->as.call.callee->as.member.object != NULL) {
@@ -4777,7 +4783,10 @@ bool tess_sema_check_mode_fix(tess_program *program, const char *src,
         scope_define(s.scope, "join",   SYM_BUILTIN, TYPE_STR, NULL, 2, false) &&
         scope_define(s.scope, "secure_zero", SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
         scope_define(s.scope, "int_from_str",   SYM_BUILTIN, TYPE_BOOL, NULL, 2, false) &&
-        scope_define(s.scope, "float_from_str", SYM_BUILTIN, TYPE_BOOL, NULL, 2, false);
+        scope_define(s.scope, "float_from_str", SYM_BUILTIN, TYPE_BOOL, NULL, 2, false) &&
+        scope_define(s.scope, "weak",   SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
+        scope_define(s.scope, "strong", SYM_BUILTIN, TYPE_NULL, NULL, 1, false) &&
+        scope_define(s.scope, "collect", SYM_BUILTIN, TYPE_NULL, NULL, 0, false);
 
     /* Built-in native modules available for `import`. */
     const char *native_modules[] = {"math", "c", "std", "libc"};

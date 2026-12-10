@@ -300,6 +300,16 @@ assert(cond);
 parsers `int_from_str`/`float_from_str` remain available when failure must be
 reported instead of panicking.
 
+Memory helpers for reference-counted objects:
+
+```t
+let w = weak(a);     // non-owning reference; does not keep `a` alive
+let s = strong(w);   // upgrade; null once the object was finalized
+collect();           // reclaim unreachable reference cycles
+```
+
+See [MEMORY_MODEL.md](MEMORY_MODEL.md) for what is guaranteed.
+
 ## Objects
 
 ### `class`

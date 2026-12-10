@@ -379,9 +379,16 @@ static void release_owned_since(c99_codegen *gen, size_t from) {
     }
 }
 
-/* A value that already carries a fresh owned reference (a construction or a
- * class-returning call). Assigning it is a move; anything else is a borrow
- * that must be retained. */
+/* A value that already carries a fresh owned reference (a construction, a
+ * class-returning call, or a weak upgrade). Assigning it is a move; anything
+ * else is a borrow that must be retained. */
+static bool expr_is_builtin_call(tess_expr *e, const char *name) {
+    return e != NULL && e->kind == TESS_EXPR_CALL &&
+           e->as.call.callee != NULL &&
+           e->as.call.callee->kind == TESS_EXPR_IDENT &&
+           e->as.call.callee->as.ident != NULL &&
+           strcmp(e->as.call.callee->as.ident, name) == 0;
+}
 static const char *construction_class(c99_codegen *gen, tess_expr *value);
 static bool is_class_name(c99_codegen *gen, const char *name);
 static const char *fn_ret_type_name(c99_codegen *gen, const char *name);
@@ -390,6 +397,7 @@ static const char *method_ret_type_name(c99_codegen *gen, tess_expr *obj_expr,
 static bool expr_produces_owned(c99_codegen *gen, tess_expr *value) {
     if (value == NULL) return false;
     if (construction_class(gen, value) != NULL) return true;
+    if (expr_is_builtin_call(value, "strong")) return true;
     if (value->kind != TESS_EXPR_CALL) return false;
     tess_expr *callee = value->as.call.callee;
     const char *ret = NULL;
@@ -873,6 +881,10 @@ static const char *expr_type_name(c99_codegen *gen, tess_expr *expr) {
                     strcmp(name, "float_from_str") == 0)
                     return "int";
                 if (strcmp(name, "float") == 0) return "double";
+                if ((strcmp(name, "weak") == 0 || strcmp(name, "strong") == 0) &&
+                    expr->as.call.arg_count == 1)
+                    return expr_type_name(gen, expr->as.call.args[0]);
+                if (strcmp(name, "collect") == 0) return "void";
                 const char *ret = fn_ret_type_name(gen, name);
                 if (ret != NULL) {
                     if (strcmp(ret, "slice") == 0 ||
@@ -1847,8 +1859,14 @@ static const char *expr_class(c99_codegen *gen, tess_expr *e) {
     }
     if (e->kind == TESS_EXPR_CALL && e->as.call.callee != NULL) {
         const char *ret = NULL;
-        if (e->as.call.callee->kind == TESS_EXPR_IDENT)
-            ret = fn_ret_type_name(gen, e->as.call.callee->as.ident);
+        if (e->as.call.callee->kind == TESS_EXPR_IDENT) {
+            /* weak(x) and strong(x) keep the class of their argument. */
+            const char *bname = e->as.call.callee->as.ident;
+            if ((strcmp(bname, "weak") == 0 || strcmp(bname, "strong") == 0) &&
+                e->as.call.arg_count == 1)
+                return expr_class(gen, e->as.call.args[0]);
+            ret = fn_ret_type_name(gen, bname);
+        }
         else if (e->as.call.callee->kind == TESS_EXPR_MEMBER)
             ret = method_ret_type_name(gen, e->as.call.callee->as.member.object,
                                        e->as.call.callee->as.member.name);
@@ -2370,9 +2388,9 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 const char *cls = obj_expr->as.ident;
                 if (strcmp(member, "new") == 0) {
                     append_fprintf(gen,
-                        "(%s*)%s(1, sizeof(%s), (void(*)(void*))%s_rc_deinit)",
+                        "(%s*)%s(1, sizeof(%s), %s_rc_deinit, %s_rc_children)",
                         cls, gen->safe ? "terra_safe_rc_calloc" : "terra_rc_calloc",
-                        cls, cls);
+                        cls, cls, cls);
                 } else {
                     append_ident(gen, cls);
                     append_str(gen, "_");
@@ -2430,9 +2448,9 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     const char *cls = obj_expr->as.ident;
                     if (strcmp(method, "new") == 0) {
                         append_fprintf(gen,
-                            "(%s*)%s(1, sizeof(%s), (void(*)(void*))%s_rc_deinit)",
+                            "(%s*)%s(1, sizeof(%s), %s_rc_deinit, %s_rc_children)",
                             cls, gen->safe ? "terra_safe_rc_calloc" : "terra_rc_calloc",
-                            cls, cls);
+                            cls, cls, cls);
                         break;
                     }
                     if (strcmp(method, "init") == 0) {
@@ -2763,6 +2781,19 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                     gen->runtime_used |= RT_FLOAT_TRY_STR;
                     append_str(gen, "terra_float_try_from_str");
                 }
+            } else if (call_name != NULL && arg0 != NULL &&
+                       strcmp(call_name, "weak") == 0) {
+                /* A weak reference is a plain pointer that owns nothing. */
+                c99_codegen_expr(gen, arg0);
+                break;
+            } else if (call_name != NULL && arg0 != NULL &&
+                       strcmp(call_name, "strong") == 0) {
+                /* Upgrade a weak reference: NULL once the object is gone. */
+                append_str(gen, "terra_weak_upgrade");
+            } else if (call_name != NULL && expr->as.call.arg_count == 0 &&
+                       strcmp(call_name, "collect") == 0) {
+                append_str(gen, "terra_collect_cycles()");
+                break;
             } else {
                 c99_codegen_expr(gen, expr->as.call.callee);
             }
@@ -3206,6 +3237,13 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                             stmt->as.assign.declared_type == NULL) {
                             const char *value_class = expr_class(
                                 gen, stmt->as.assign.value);
+                            if (value_class == NULL) {
+                                const char *value_c = expr_type_name(
+                                    gen, stmt->as.assign.value);
+                                if (value_c != NULL &&
+                                    is_class_name(gen, value_c))
+                                    value_class = value_c;
+                            }
                             if (value_class != NULL &&
                                 is_class_name(gen, value_class))
                                 class_type = value_class;
@@ -3509,6 +3547,17 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         }
                     }
                 }
+                /* `weak(x)` / `strong(x)` keep the class of their argument
+                 * for member access and method dispatch. */
+                if (stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
+                    (expr_is_builtin_call(stmt->as.assign.value, "weak") ||
+                     expr_is_builtin_call(stmt->as.assign.value, "strong"))) {
+                    const char *kept = expr_type_name(gen,
+                                                      stmt->as.assign.value);
+                    if (kept != NULL && is_class_name(gen, kept))
+                        record_var_class(gen,
+                            stmt->as.assign.target->as.ident, kept);
+                }
                 /* Record variable -> class for method dispatch, for both
                  * `Class.new` and `Class.init(...)`. */
                 if (stmt->as.assign.target->kind == TESS_EXPR_IDENT) {
@@ -3563,7 +3612,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                                                       stmt->as.assign.value);
                 } else {
                     bool retain_value = target_is_class &&
-                        !expr_produces_owned(gen, stmt->as.assign.value);
+                        !expr_produces_owned(gen, stmt->as.assign.value) &&
+                        !expr_is_builtin_call(stmt->as.assign.value, "weak");
                     if (retain_value) append_str(gen, "terra_rc_retain(");
                     c99_codegen_assignment_value(gen, target_type,
                                                  stmt->as.assign.value);
@@ -3586,7 +3636,17 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     if (assigned_class == NULL && target_type != NULL &&
                         is_class_name(gen, target_type))
                         assigned_class = target_type;
-                    if (assigned_class != NULL &&
+                    bool weak_value = expr_is_builtin_call(
+                        stmt->as.assign.value, "weak");
+                    if (weak_value) {
+                        /* A weak reference owns nothing: never release it. */
+                        if (owned >= 0) {
+                            mark_owned_var(gen,
+                                           stmt->as.assign.target->as.ident,
+                                           NULL);
+                            gen->owned_released[owned] = 1;
+                        }
+                    } else if (assigned_class != NULL &&
                         is_class_name(gen, assigned_class)) {
                         mark_owned_var(gen,
                                        stmt->as.assign.target->as.ident,
@@ -4137,6 +4197,8 @@ static void c99_codegen_generate_class_deinits(c99_codegen *gen,
             continue;
         tess_class *cls = stmt->as.class_decl;
         append_fprintf(gen, "static void %s_rc_deinit(void* obj);\n", cls->name);
+        append_fprintf(gen, "static void %s_rc_children(void* obj, void (*visit)(void*));\n",
+                       cls->name);
     }
     append_str(gen, "\n");
     for (size_t i = 0; i < program->count; i++) {
@@ -4151,6 +4213,16 @@ static void c99_codegen_generate_class_deinits(c99_codegen *gen,
             tess_field *field = &cls->fields[j];
             if (!is_class_name(gen, field->type)) continue;
             append_fprintf(gen, "    terra_rc_release(self->%s);\n", field->name);
+        }
+        append_str(gen, "}\n");
+        append_fprintf(gen, "static void %s_rc_children(void* obj, void (*visit)(void*)) {\n",
+                       cls->name);
+        append_fprintf(gen, "    %s* self = (%s*)obj;\n", cls->name, cls->name);
+        append_str(gen, "    (void)self;\n    (void)visit;\n");
+        for (size_t j = 0; j < cls->field_count; j++) {
+            tess_field *field = &cls->fields[j];
+            if (!is_class_name(gen, field->type)) continue;
+            append_fprintf(gen, "    visit(self->%s);\n", field->name);
         }
         append_str(gen, "}\n\n");
     }
@@ -4181,10 +4253,10 @@ static void c99_codegen_generate_class_init_helpers(c99_codegen *gen,
         for (size_t j = 0; j < init->param_count; j++)
             append_fprintf(gen, "    (void)%s;\n", init->params[j].name);
         append_fprintf(gen,
-                       "    %s* instance = (%s*)%s(1, sizeof(%s), (void(*)(void*))%s_rc_deinit);\n",
+                       "    %s* instance = (%s*)%s(1, sizeof(%s), %s_rc_deinit, %s_rc_children);\n",
                        cls->name, cls->name,
                        gen->safe ? "terra_safe_rc_calloc" : "terra_rc_calloc",
-                       cls->name, cls->name);
+                       cls->name, cls->name, cls->name);
         append_str(gen, "    if (instance == NULL) return NULL;\n");
         append_ident(gen, cls->name);
         append_str(gen, "_init(instance");
@@ -4563,6 +4635,11 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    size_t state;\n"
         "    void (*deinit)(void*);\n"
         "    size_t magic;\n"
+        "    void (*children)(void*, void (*)(void*));\n"
+        "    size_t trial;\n"
+        "    size_t mark;\n"
+        "    struct TerraRCHeader *next;\n"
+        "    struct TerraRCHeader *prev;\n"
         "} TerraRCHeader;\n"
         "#define TERRA_RC_ALIVE ((size_t)1)\n"
         "#define TERRA_RC_DEAD ((size_t)0)\n"
@@ -4608,7 +4685,8 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "TERRA_MAYBE_UNUSED static void* terra_calloc(size_t count, size_t size){\n"
         "    if(size != 0 && count > SIZE_MAX / size) return NULL;\n"
         "    return terra_alloc(count * size);\n"
-        "}\n\n"
+        "}\n\n");
+    append_str(gen,
         "static TerraRCHeader* terra_rc_header(void* obj){\n"
         "    return (TerraRCHeader*)((unsigned char*)obj - TERRA_RC_OFFSET);\n"
         "}\n"
@@ -4617,7 +4695,22 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    return h->magic == TERRA_RC_MAGIC && h->state == TERRA_RC_ALIVE &&\n"
         "           h->count != 0 && h->count <= ((size_t)1 << 48);\n"
         "}\n"
-        "TERRA_MAYBE_UNUSED static void* terra_rc_alloc(size_t bytes, void (*deinit)(void*)){\n"
+        "static TerraRCHeader* terra_rc_objects = NULL;\n"
+        "static size_t terra_rc_mark_changed = 0;\n"
+        "static void terra_rc_register(TerraRCHeader* h){\n"
+        "    h->prev = NULL;\n"
+        "    h->next = terra_rc_objects;\n"
+        "    if(terra_rc_objects != NULL) terra_rc_objects->prev = h;\n"
+        "    terra_rc_objects = h;\n"
+        "}\n"
+        "static void terra_rc_unregister(TerraRCHeader* h){\n"
+        "    if(h->prev != NULL) h->prev->next = h->next;\n"
+        "    else terra_rc_objects = h->next;\n"
+        "    if(h->next != NULL) h->next->prev = h->prev;\n"
+        "    h->next = NULL;\n"
+        "    h->prev = NULL;\n"
+        "}\n"
+        "TERRA_MAYBE_UNUSED static void* terra_rc_alloc(size_t bytes, void (*deinit)(void*), void (*children)(void*, void (*)(void*))){\n"
         "    if(bytes > SIZE_MAX - TERRA_RC_OFFSET) return NULL;\n"
         "    unsigned char* base = (unsigned char*)terra_alloc(bytes + TERRA_RC_OFFSET);\n"
         "    if(base == NULL) return NULL;\n"
@@ -4626,11 +4719,15 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    h->state = TERRA_RC_ALIVE;\n"
         "    h->deinit = deinit;\n"
         "    h->magic = TERRA_RC_MAGIC;\n"
+        "    h->children = children;\n"
+        "    h->trial = 0;\n"
+        "    h->mark = 0;\n"
+        "    terra_rc_register(h);\n"
         "    return base + TERRA_RC_OFFSET;\n"
         "}\n"
-        "TERRA_MAYBE_UNUSED static void* terra_rc_calloc(size_t count, size_t size, void (*deinit)(void*)){\n"
+        "TERRA_MAYBE_UNUSED static void* terra_rc_calloc(size_t count, size_t size, void (*deinit)(void*), void (*children)(void*, void (*)(void*))){\n"
         "    if(size != 0 && count > SIZE_MAX / size) return NULL;\n"
-        "    return terra_rc_alloc(count * size, deinit);\n"
+        "    return terra_rc_alloc(count * size, deinit, children);\n"
         "}\n"
         "TERRA_MAYBE_UNUSED static void* terra_rc_retain(void* obj){\n"
         "    if(obj != NULL && terra_rc_is_counted(obj)){\n"
@@ -4645,7 +4742,66 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    h->count--;\n"
         "    if(h->count != 0) return;\n"
         "    h->state = TERRA_RC_DEAD;\n"
+        "    terra_rc_unregister(h);\n"
         "    if(h->deinit != NULL) h->deinit(obj);\n"
+        "}\n"
+        "/* Weak references: a weak pointer does not own a reference. Upgrading\n"
+        " * returns NULL once the object was finalized, otherwise a new strong\n"
+        " * reference the caller must release. */\n"
+        "TERRA_MAYBE_UNUSED static void* terra_weak_upgrade(void* obj){\n"
+        "    if(obj == NULL) return NULL;\n");
+    append_str(gen,
+        "    TerraRCHeader* h = terra_rc_header(obj);\n"
+        "    if(h->magic != TERRA_RC_MAGIC || h->state != TERRA_RC_ALIVE) return NULL;\n"
+        "    if(h->count < SIZE_MAX) h->count++;\n"
+        "    return obj;\n"
+        "}\n"
+        "static void terra_rc_trial_decrement(void* child){\n"
+        "    if(child == NULL) return;\n"
+        "    TerraRCHeader* h = terra_rc_header(child);\n"
+        "    if(h->magic == TERRA_RC_MAGIC && h->state == TERRA_RC_ALIVE && h->trial > 0) h->trial--;\n"
+        "}\n"
+        "static void terra_rc_mark_visit(void* child){\n"
+        "    if(child == NULL) return;\n"
+        "    TerraRCHeader* h = terra_rc_header(child);\n"
+        "    if(h->magic == TERRA_RC_MAGIC && h->state == TERRA_RC_ALIVE && !h->mark){\n"
+        "        h->mark = 1;\n"
+        "        terra_rc_mark_changed = 1;\n"
+        "    }\n"
+        "}\n"
+        "/* Trial-deletion cycle collector. The RC counts are the roots: after\n"
+        " * subtracting every internal edge, an object with a positive remainder\n"
+        " * is referenced from outside, so everything reachable from it is live.\n"
+        " * The rest are unreachable cycles: finalize them once and unregister. */\n"
+        "TERRA_MAYBE_UNUSED static void terra_collect_cycles(void){\n"
+        "    TerraRCHeader* h;\n"
+        "    for(h = terra_rc_objects; h != NULL; h = h->next){ h->trial = h->count; h->mark = 0; }\n"
+        "    for(h = terra_rc_objects; h != NULL; h = h->next)\n"
+        "        if(h->children != NULL) h->children((void*)((unsigned char*)h + TERRA_RC_OFFSET), terra_rc_trial_decrement);\n"
+        "    for(h = terra_rc_objects; h != NULL; h = h->next)\n"
+        "        if(h->trial > 0) h->mark = 1;\n"
+        "    do {\n"
+        "        terra_rc_mark_changed = 0;\n"
+        "        for(h = terra_rc_objects; h != NULL; h = h->next)\n"
+        "            if(h->mark && h->children != NULL) h->children((void*)((unsigned char*)h + TERRA_RC_OFFSET), terra_rc_mark_visit);\n"
+        "    } while(terra_rc_mark_changed != 0);\n"
+        "    TerraRCHeader* live = NULL;\n"
+        "    TerraRCHeader* garbage = NULL;\n"
+        "    h = terra_rc_objects;\n"
+        "    while(h != NULL){\n"
+        "        TerraRCHeader* next = h->next;\n"
+        "        h->next = NULL;\n"
+        "        h->prev = NULL;\n"
+        "        if(!h->mark){ h->state = TERRA_RC_DEAD; h->next = garbage; garbage = h; }\n"
+        "        else { h->next = live; if(live != NULL) live->prev = h; live = h; }\n"
+        "        h = next;\n"
+        "    }\n"
+        "    terra_rc_objects = live;\n"
+        "    while(garbage != NULL){\n"
+        "        TerraRCHeader* next = garbage->next;\n"
+        "        if(garbage->deinit != NULL) garbage->deinit((void*)((unsigned char*)garbage + TERRA_RC_OFFSET));\n"
+        "        garbage = next;\n"
+        "    }\n"
         "}\n\n");
     if (gen->runtime_used & RT_PUT_INT) {
         append_str(gen,
@@ -4714,9 +4870,9 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "    return p;\n"
             "}\n");
         append_str(gen,
-            "TERRA_MAYBE_UNUSED static inline void* terra_safe_rc_calloc(size_t count, size_t size, void (*deinit)(void*)){\n"
+            "TERRA_MAYBE_UNUSED static inline void* terra_safe_rc_calloc(size_t count, size_t size, void (*deinit)(void*), void (*children)(void*, void (*)(void*))){\n"
             "    if(size != 0 && count > SIZE_MAX / size) terra_panic(\"allocation size overflow\");\n"
-            "    void* p = terra_rc_calloc(count, size, deinit);\n"
+            "    void* p = terra_rc_calloc(count, size, deinit, children);\n"
             "    if(p == NULL) terra_panic(\"out of memory\");\n"
             "    return p;\n"
             "}\n");

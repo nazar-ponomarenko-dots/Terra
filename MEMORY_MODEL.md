@@ -1,12 +1,14 @@
 # Terra Memory Model
 
-Status: **direction chosen; M1 and most of M2 implemented.** The generated
+Status: **direction chosen; M1, M2 and M4 implemented.** The generated
 runtime has a process-lifetime region arena and automatic reference counting:
 counted allocations with a per-object finalizer, retain on aliasing and field
 stores, release on overwrite and at every scope exit, and ownership transfer
-on `return`. Memory is not returned to the OS before exit, `weak` references,
-cycle collection and strict ownership are still proposed. Terra has no garbage
-collector, so this document is the single place to check later work against.
+on `return`. `weak`/`strong` references and an explicit trial-deletion cycle
+collector (`collect()`) are available. Memory is not returned to the OS before
+exit, and the escape analysis and strict ownership mode are still proposed.
+Terra has no tracing garbage collector, so this document is the single place
+to check later work against.
 
 ## Goal
 
@@ -103,11 +105,12 @@ typedef struct TerraHeader {
     /* uint8_t color; uint32_t scratch; */
 } TerraHeader;
 
-void* terra_rc_alloc(size_t bytes);     /* zeroed, header initialized */
+void* terra_rc_alloc(size_t bytes, void (*deinit)(void*),
+                     void (*children)(void*, void (*)(void*)));
 void  terra_rc_retain(void* obj);       /* strong + 1 */
-void  terra_rc_release(void* obj);      /* strong - 1; deinit + free at 0 */
+void  terra_rc_release(void* obj);      /* strong - 1; deinit at 0 */
 void* terra_weak_upgrade(void* weak);   /* NULL if already deinitialized */
-void  terra_weak_assign(void* weak, void* obj);
+void  terra_collect_cycles(void);       /* trial-deletion cycle collection */
 ```
 
 `terra_safe_calloc` keeps its size-overflow and OOM checks and becomes the
@@ -127,27 +130,36 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   interop stays outside the arena. Trade-off: a long-running program retains
   memory until exit. Acceptance: LSan clean on every example (checked by the
   `e2e_*_leakcheck` tests on Linux).
-- **M2: ARC and `weak` (mostly done).** A header (`count`, `state`,
-  `deinit`, `magic`) precedes each counted allocation (`terra_rc_alloc`,
-  `terra_rc_calloc`, `terra_rc_retain`, `terra_rc_release`). The generator
-  tracks which locals own a reference: it retains borrowed aliases and field
-  or element stores, releases the previous value on overwrite (after the new
-  one is stored, so `x = x;` is safe), releases at every block, branch and
-  loop-body exit, and transfers ownership on `return`. Every class gets a
-  generated finalizer that releases its class-typed fields, and it runs exactly
-  once when the count reaches zero. Remaining: `weak` upgrade/downgrade, and
-  reclaiming the storage itself (the region arena still owns it until exit, so
-  a stale uncounted pointer can never dangle). Known gaps: record copies and
-  value containers holding class references are not counted yet; reference
-  cycles are not collected. Acceptance: LSan/Valgrind clean on every example
-  (done), acyclic graphs finalized before exit (done).
+- **M2: ARC and `weak` (done).** A header (`count`, `state`, `deinit`,
+  `magic`, `children`, collector scratch and registry links) precedes each
+  counted allocation (`terra_rc_alloc`, `terra_rc_calloc`, `terra_rc_retain`,
+  `terra_rc_release`). The generator tracks which locals own a reference: it
+  retains borrowed aliases and field or element stores, releases the previous
+  value on overwrite (after the new one is stored, so `x = x;` is safe),
+  releases at every block, branch and loop-body exit, and transfers ownership
+  on `return`. Every class gets a generated finalizer that releases its
+  class-typed fields, and it runs exactly once when the count reaches zero.
+  `weak(x)` creates a non-owning reference and `strong(w)` upgrades it,
+  returning null after finalization. Storage itself is not reclaimed early
+  (the region arena owns it until exit), so a stale uncounted pointer can
+  never dangle. Known gap: record copies and value containers holding class
+  references are not counted yet. Acceptance: LSan/Valgrind clean on every
+  example (done), acyclic graphs finalized before exit (done).
+- **M4: cycle collector (done, explicit).** `collect()` runs trial deletion
+  over the registry of counted objects. RC counts act as roots: after every
+  internal edge is subtracted, an object with a positive remainder is
+  externally referenced, and liveness is propagated from those. The remaining
+  objects are unreachable cycles; their finalizers run once and they are
+  unregistered. Missing edges (for example through record fields) can only make
+  an object look externally referenced, so the collector never reclaims a live
+  object. Cycle through record fields are not detected yet (conservative).
 - **M3: escape analysis.** Non-escaping class objects on the stack,
   retain/release elision, slices checked against owner lifetimes. Acceptance:
   counters show zero retain/release for non-escaping cases; same e2e output.
-- **M4: optional cycle collector.** Trial deletion over the heap when enabled.
-  Acceptance: cyclic examples reclaimed; default mode unchanged and pause-free.
 - **M5: strict mode.** Optional affine/borrow checking on top of the same
-  program semantics. Acceptance: cyclic examples rejected at compile time.
+  program semantics. This is a borrow checker and needs its own language
+  design; it is not implemented. Acceptance: cyclic examples rejected at
+  compile time.
 
 Each stage must keep every existing e2e example byte-for-byte identical in
 output, in both normal and `--safe` modes, and add the corresponding sanitizer
