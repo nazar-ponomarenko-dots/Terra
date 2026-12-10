@@ -1,12 +1,12 @@
 # Terra Memory Model
 
-Status: **direction chosen; first two stages started.** The process-lifetime
-region arena (M1) is implemented in the generated runtime, and the reference
-counting bookkeeping (M2) is in progress: counted allocations, retain/release
-helpers and ownership tracking of locals exist, while early reclamation,
-`weak` references, cycle collection and strict ownership are still proposed.
-Terra has no garbage collector, so this document is the single place to check
-later work against.
+Status: **direction chosen; M1 and most of M2 implemented.** The generated
+runtime has a process-lifetime region arena and automatic reference counting:
+counted allocations with a per-object finalizer, retain on aliasing and field
+stores, release on overwrite and at every scope exit, and ownership transfer
+on `return`. Memory is not returned to the OS before exit, `weak` references,
+cycle collection and strict ownership are still proposed. Terra has no garbage
+collector, so this document is the single place to check later work against.
 
 ## Goal
 
@@ -127,16 +127,20 @@ counters, while a concurrent build needs atomics or actor-confined objects.
   interop stays outside the arena. Trade-off: a long-running program retains
   memory until exit. Acceptance: LSan clean on every example (checked by the
   `e2e_*_leakcheck` tests on Linux).
-- **M2: ARC and `weak` (in progress).** Done: a count plus sentinel lives in
-  the alignment padding in front of each class allocation (`terra_rc_alloc`,
-  `terra_rc_retain`, `terra_rc_release`), and the code generator tracks which
-  locals own a reference: it releases on overwrite and at scope exit, and
-  transfers ownership on `return`. Because field stores do not retain yet and
-  release never frees, this stage is safe by construction (an object is never
-  reclaimed early) but does not reclaim memory early either. Remaining: count
-  field stores, emit `deinit` per class, reclaim at count zero, and add
-  `weak` upgrade/downgrade. Acceptance: LSan/Valgrind clean on every example,
-  acyclic graphs reclaimed before exit.
+- **M2: ARC and `weak` (mostly done).** A header (`count`, `state`,
+  `deinit`, `magic`) precedes each counted allocation (`terra_rc_alloc`,
+  `terra_rc_calloc`, `terra_rc_retain`, `terra_rc_release`). The generator
+  tracks which locals own a reference: it retains borrowed aliases and field
+  or element stores, releases the previous value on overwrite (after the new
+  one is stored, so `x = x;` is safe), releases at every block, branch and
+  loop-body exit, and transfers ownership on `return`. Every class gets a
+  generated finalizer that releases its class-typed fields, and it runs exactly
+  once when the count reaches zero. Remaining: `weak` upgrade/downgrade, and
+  reclaiming the storage itself (the region arena still owns it until exit, so
+  a stale uncounted pointer can never dangle). Known gaps: record copies and
+  value containers holding class references are not counted yet; reference
+  cycles are not collected. Acceptance: LSan/Valgrind clean on every example
+  (done), acyclic graphs finalized before exit (done).
 - **M3: escape analysis.** Non-escaping class objects on the stack,
   retain/release elision, slices checked against owner lifetimes. Acceptance:
   counters show zero retain/release for non-escaping cases; same e2e output.

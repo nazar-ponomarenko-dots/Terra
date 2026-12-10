@@ -34,6 +34,7 @@ typedef struct {
     char *owned_released;     // 1 once the reference was released
     size_t owned_count;
     size_t owned_cap;
+    unsigned long temp_counter; // Unique names for generated temporaries
     const char *module;        // Module key when generating an imported module
     unsigned long long runtime_used; // Bitmask of runtime helpers the output references
     bool in_function;          // Currently inside a top-level fn or method body

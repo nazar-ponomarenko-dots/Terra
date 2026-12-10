@@ -496,6 +496,45 @@ static void test_binary_precedence(void) {
     tess_program_free(program);
 }
 
+static void test_reference_counting_codegen(void) {
+    const char *src =
+        "class Node { val: int; }\n"
+        "class Holder { node: Node; }\n"
+        "fn main() {\n"
+        "    let a = Node.new;\n"
+        "    let h = Holder.new;\n"
+        "    h.node = a;\n"
+        "    {\n"
+        "        let b = a;\n"
+        "        put(b.val);\n"
+        "    }\n"
+        "}\n";
+    tess_program *program = parse("rc.t", src);
+    check(program != NULL, "reference-counting program parses");
+    if (program == NULL) return;
+    check(tess_sema_check(program, src, strlen(src), "rc.t"),
+          "reference-counting program passes sema");
+    char *code = c99_codegen_generate(program);
+    check(code != NULL, "reference-counting program generates");
+    if (code != NULL) {
+        check(strstr(code, "Node_rc_deinit") != NULL,
+              "every class gets a generated finalizer");
+        check(strstr(code, "terra_rc_calloc(1, sizeof(Node)") != NULL,
+              "class instances are reference-counted allocations");
+        check(strstr(code, "terra_rc_retain(a)") != NULL,
+              "aliasing an owned value retains it");
+        check(strstr(code, "terra_rc_release(b);") != NULL,
+              "a block-scoped owner is released at the end of its block");
+        check(strstr(code, "terra_rc_release(__terra_old_") != NULL,
+              "storing into a class field releases the old value");
+        check(strstr(code, "terra_rc_retain(other)") != NULL ||
+              strstr(code, "terra_rc_retain(a)") != NULL,
+              "storing a borrowed value into a field retains it");
+        free(code);
+    }
+    tess_program_free(program);
+}
+
 int main(void) {
     test_basic_generation();
     test_put_string_variable();
@@ -516,6 +555,7 @@ int main(void) {
     test_binary_array_length_codegen();
     test_safe_bounds_codegen();
     test_safe_negation_codegen();
+    test_reference_counting_codegen();
 
     if (failures != 0) {
         fprintf(stderr, "%d codegen test(s) failed\n", failures);

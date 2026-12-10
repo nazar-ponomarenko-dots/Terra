@@ -354,17 +354,6 @@ static bool owns_live_reference(c99_codegen *gen, const char *name) {
     return idx >= 0 && gen->owned_released[idx] == 0;
 }
 
-/* Emit `terra_rc_release(name);` for a live owned reference and mark it
- * released. Returns true when a release was emitted. */
-static bool release_owned_var(c99_codegen *gen, const char *name) {
-    long idx = owned_index(gen, name);
-    if (idx < 0 || gen->owned_released[idx] != 0) return false;
-    append_indent(gen);
-    append_fprintf(gen, "terra_rc_release(%s);\n", name);
-    gen->owned_released[idx] = 1;
-    return true;
-}
-
 /* Release every live owned reference in reverse declaration order, as a C
  * scope exit would. */
 static void release_all_owned(c99_codegen *gen) {
@@ -375,6 +364,41 @@ static void release_all_owned(c99_codegen *gen) {
         append_fprintf(gen, "terra_rc_release(%s);\n", gen->owned_names[idx]);
         gen->owned_released[idx] = 1;
     }
+}
+
+/* Release live owned references created since index `from`, then let the
+ * caller truncate the table. Entries from outer scopes are never touched, so
+ * a variable reassigned inside a block keeps its ownership in its own scope. */
+static void release_owned_since(c99_codegen *gen, size_t from) {
+    for (size_t i = gen->owned_count; i > from; i--) {
+        size_t idx = i - 1;
+        if (gen->owned_released[idx] != 0) continue;
+        append_indent(gen);
+        append_fprintf(gen, "terra_rc_release(%s);\n", gen->owned_names[idx]);
+        gen->owned_released[idx] = 1;
+    }
+}
+
+/* A value that already carries a fresh owned reference (a construction or a
+ * class-returning call). Assigning it is a move; anything else is a borrow
+ * that must be retained. */
+static const char *construction_class(c99_codegen *gen, tess_expr *value);
+static bool is_class_name(c99_codegen *gen, const char *name);
+static const char *fn_ret_type_name(c99_codegen *gen, const char *name);
+static const char *method_ret_type_name(c99_codegen *gen, tess_expr *obj_expr,
+                                        const char *method_name);
+static bool expr_produces_owned(c99_codegen *gen, tess_expr *value) {
+    if (value == NULL) return false;
+    if (construction_class(gen, value) != NULL) return true;
+    if (value->kind != TESS_EXPR_CALL) return false;
+    tess_expr *callee = value->as.call.callee;
+    const char *ret = NULL;
+    if (callee != NULL && callee->kind == TESS_EXPR_IDENT)
+        ret = fn_ret_type_name(gen, callee->as.ident);
+    else if (callee != NULL && callee->kind == TESS_EXPR_MEMBER)
+        ret = method_ret_type_name(gen, callee->as.member.object,
+                                   callee->as.member.name);
+    return ret != NULL && is_class_name(gen, ret);
 }
 
 /* Return `value` to the caller. The caller becomes the owner of the returned
@@ -418,6 +442,7 @@ static void append_sequence_length(c99_codegen *gen, tess_expr *object);
 static int safe_index_bound_kind(c99_codegen *gen, tess_expr *object);
 static void append_safe_index_bound(c99_codegen *gen, tess_expr *object,
                                     int kind);
+static const char *construction_class(c99_codegen *gen, tess_expr *value);
 
 static void append_class_receiver(c99_codegen *gen, const char *cls,
                                   tess_expr *object) {
@@ -1457,7 +1482,8 @@ static const char *method_ret_type_name(c99_codegen *gen, tess_expr *obj_expr,
                                         const char *method_name);
 static void c99_codegen_generate_class_init_helpers(c99_codegen *gen,
                                                      tess_program *program);
-
+static void c99_codegen_generate_class_deinits(c99_codegen *gen,
+                                               tess_program *program);
 /**
  * @brief Check if an expression is a float literal or has float type
  */
@@ -2343,8 +2369,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 is_class_name(gen, obj_expr->as.ident)) {
                 const char *cls = obj_expr->as.ident;
                 if (strcmp(member, "new") == 0) {
-                    append_fprintf(gen, "(%s*)terra_rc_retain((void*)%s(1, sizeof(%s)))", cls,
-                                   gen->safe ? "terra_safe_calloc" : "terra_rc_calloc", cls);
+                    append_fprintf(gen,
+                        "(%s*)%s(1, sizeof(%s), (void(*)(void*))%s_rc_deinit)",
+                        cls, gen->safe ? "terra_safe_rc_calloc" : "terra_rc_calloc",
+                        cls, cls);
                 } else {
                     append_ident(gen, cls);
                     append_str(gen, "_");
@@ -2401,8 +2429,10 @@ static void c99_codegen_expr(c99_codegen *gen, tess_expr *expr) {
                 if (obj_expr && obj_expr->kind == TESS_EXPR_IDENT && is_class_name(gen, obj_expr->as.ident)) {
                     const char *cls = obj_expr->as.ident;
                     if (strcmp(method, "new") == 0) {
-                        append_fprintf(gen, "(%s*)terra_rc_retain((void*)%s(1, sizeof(%s)))", cls,
-                                       gen->safe ? "terra_safe_calloc" : "terra_rc_calloc", cls);
+                        append_fprintf(gen,
+                            "(%s*)%s(1, sizeof(%s), (void(*)(void*))%s_rc_deinit)",
+                            cls, gen->safe ? "terra_safe_rc_calloc" : "terra_rc_calloc",
+                            cls, cls);
                         break;
                     }
                     if (strcmp(method, "init") == 0) {
@@ -3156,20 +3186,10 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     stmt->as.assign.target->kind == TESS_EXPR_INDEX)
                     target_type = expr_element_type(
                         gen, stmt->as.assign.target->as.index.object);
-                /* Dropping the last reference to an owned object before the
-                 * variable is overwritten keeps acyclic objects from living
-                 * until program exit. Only statement-level assignments do
-                 * this: an assignment used as a value must stay a side-effect
-                 * free expression. */
-                if (stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
-                    owns_live_reference(gen,
-                                        stmt->as.assign.target->as.ident)) {
-                    release_owned_var(gen,
-                                      stmt->as.assign.target->as.ident);
-                }
                 bool target_emitted = false;
                 bool array_initializer = false;
                 bool new_local = false;
+                const char *declared_class_type = NULL;
                 /* Declare new bare variables on first assignment. */
                 if (stmt->as.assign.target->kind == TESS_EXPR_IDENT) {
                     const char *name = stmt->as.assign.target->as.ident;
@@ -3180,10 +3200,21 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         new_local = true;
                         const char *class_type = stmt->as.assign.declared_type == NULL
                             ? construction_class(gen, stmt->as.assign.value) : NULL;
+                        /* Aliasing a class value (`let b = a;`, `let f = self.box;`)
+                         * must declare a pointer, not a struct copy. */
+                        if (class_type == NULL &&
+                            stmt->as.assign.declared_type == NULL) {
+                            const char *value_class = expr_class(
+                                gen, stmt->as.assign.value);
+                            if (value_class != NULL &&
+                                is_class_name(gen, value_class))
+                                class_type = value_class;
+                        }
                         if (class_type != NULL) {
                             append_fprintf(gen, "%s* ", class_type);
                             append_ident(gen, name);
                             target_emitted = true;
+                            declared_class_type = class_type;
                             record_var_class(gen, name, class_type);
                         } else {
                             if (stmt->as.assign.value->kind == TESS_EXPR_ARRAY &&
@@ -3239,6 +3270,64 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         }
                         mark_declared_var(gen, name);
                     }
+                }
+                if (target_type == NULL && declared_class_type != NULL)
+                    target_type = declared_class_type;
+                /* Overwriting an owned local: keep the old reference until
+                 * the new value is stored (so `x = x;` cannot deinit x), then
+                 * release it. */
+                bool had_owned = false;
+                unsigned long prev_id = 0;
+                if (!new_local &&
+                    stmt->as.assign.target->kind == TESS_EXPR_IDENT &&
+                    owns_live_reference(gen,
+                                        stmt->as.assign.target->as.ident)) {
+                    long idx = owned_index(gen,
+                                           stmt->as.assign.target->as.ident);
+                    if (idx >= 0 && gen->owned_classes[idx] != NULL) {
+                        prev_id = gen->temp_counter++;
+                        append_fprintf(gen, "%s* __terra_prev_%lu = %s;\n",
+                                       gen->owned_classes[idx], prev_id,
+                                       stmt->as.assign.target->as.ident);
+                        append_indent(gen);
+                        had_owned = true;
+                    }
+                }
+                /* Class-typed field or element store: retain the new value,
+                 * release the old one, and evaluate the target only once. */
+                bool target_is_class = target_type != NULL &&
+                    is_class_name(gen, target_type);
+                if (!new_local && target_is_class &&
+                    (stmt->as.assign.target->kind == TESS_EXPR_MEMBER ||
+                     stmt->as.assign.target->kind == TESS_EXPR_INDEX)) {
+                    unsigned long id = gen->temp_counter++;
+                    bool retain_value = !expr_produces_owned(
+                        gen, stmt->as.assign.value);
+                    append_str(gen, "{\n");
+                    gen->indent_level++;
+                    append_indent(gen);
+                    append_fprintf(gen, "%s** __terra_slot_%lu = &(",
+                                   target_type, id);
+                    c99_codegen_expr(gen, stmt->as.assign.target);
+                    append_str(gen, ");\n");
+                    append_indent(gen);
+                    append_fprintf(gen,
+                                   "%s* __terra_old_%lu = *__terra_slot_%lu;\n",
+                                   target_type, id, id);
+                    append_indent(gen);
+                    append_fprintf(gen, "*__terra_slot_%lu = ", id);
+                    if (retain_value) append_str(gen, "terra_rc_retain(");
+                    c99_codegen_assignment_value(gen, target_type,
+                                                 stmt->as.assign.value);
+                    if (retain_value) append_str(gen, ")");
+                    append_str(gen, ";\n");
+                    append_indent(gen);
+                    append_fprintf(gen, "terra_rc_release(__terra_old_%lu);\n",
+                                   id);
+                    gen->indent_level--;
+                    append_indent(gen);
+                    append_str(gen, "}\n");
+                    break;
                 }
                 if (!target_emitted) c99_codegen_expr(gen, stmt->as.assign.target);
                 /* Refresh tracked type: a variable can be reassigned with a
@@ -3473,10 +3562,19 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                         c99_codegen_array_initializer(gen,
                                                       stmt->as.assign.value);
                 } else {
+                    bool retain_value = target_is_class &&
+                        !expr_produces_owned(gen, stmt->as.assign.value);
+                    if (retain_value) append_str(gen, "terra_rc_retain(");
                     c99_codegen_assignment_value(gen, target_type,
                                                  stmt->as.assign.value);
+                    if (retain_value) append_str(gen, ")");
                 }
                 append_str(gen, ";\n");
+                if (had_owned) {
+                    append_indent(gen);
+                    append_fprintf(gen, "terra_rc_release(__terra_prev_%lu);\n",
+                                   prev_id);
+                }
                 /* The receiving variable now owns the reference produced by
                  * this assignment (a fresh object, a call result or an
                  * alias). It is released on overwrite or at scope exit. */
@@ -3509,12 +3607,15 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
         case TESS_STMT_IF: {
             size_t saved_declared = gen->declared_count;
             size_t saved_vars = gen->var_count;
+            size_t saved_owned = gen->owned_count;
             append_indent(gen);
             append_str(gen, "if (");
             c99_codegen_expr(gen, stmt->as.if_stmt.cond);
             append_str(gen, ") {\n");
             gen->indent_level++;
             c99_codegen_body(gen, stmt->as.if_stmt.then_branch);
+            release_owned_since(gen, saved_owned);
+            gen->owned_count = saved_owned;
             gen->declared_count = saved_declared;
             gen->var_count = saved_vars;
             gen->indent_level--;
@@ -3525,6 +3626,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 append_str(gen, "} else {\n");
                 gen->indent_level++;
                 c99_codegen_body(gen, stmt->as.if_stmt.else_branch);
+                release_owned_since(gen, saved_owned);
+                gen->owned_count = saved_owned;
                 gen->declared_count = saved_declared;
                 gen->var_count = saved_vars;
                 gen->indent_level--;
@@ -3537,6 +3640,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
         
         case TESS_STMT_WHILE: {
             size_t saved_declared = gen->declared_count;
+            size_t saved_owned = gen->owned_count;
             var_snapshot saved = snapshot_vars(gen);
             append_indent(gen);
             append_str(gen, "while (");
@@ -3544,6 +3648,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             append_str(gen, ") {\n");
             gen->indent_level++;
             c99_codegen_body(gen, stmt->as.while_stmt.body);
+            release_owned_since(gen, saved_owned);
+            gen->owned_count = saved_owned;
             gen->declared_count = saved_declared;
             restore_vars(gen, saved);
             free_var_snapshot(saved);
@@ -3563,6 +3669,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                                   is_class_name(gen, element);
                 bool fixed = object_is_fixed_array(gen, iterable);
                 size_t saved_declared = gen->declared_count;
+                size_t saved_owned = gen->owned_count;
                 var_snapshot saved = snapshot_vars(gen);
                 char value_type[160];
                 if (expr_is_string_like(gen, iterable)) {
@@ -3586,6 +3693,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     record_var_class(gen, stmt->as.for_stmt.foreach_var, "str");
                     mark_declared_var(gen, stmt->as.for_stmt.foreach_var);
                     c99_codegen_body(gen, stmt->as.for_stmt.body);
+                    release_owned_since(gen, saved_owned);
+                    gen->owned_count = saved_owned;
                     gen->declared_count = saved_declared;
                     restore_vars(gen, saved);
                     free_var_snapshot(saved);
@@ -3633,6 +3742,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     record_var_class(gen, stmt->as.for_stmt.foreach_var, "i64");
                 mark_declared_var(gen, stmt->as.for_stmt.foreach_var);
                 c99_codegen_body(gen, stmt->as.for_stmt.body);
+                release_owned_since(gen, saved_owned);
+                gen->owned_count = saved_owned;
                 gen->declared_count = saved_declared;
                 restore_vars(gen, saved);
             free_var_snapshot(saved);
@@ -3647,6 +3758,7 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                 break;
             }
             size_t saved_declared = gen->declared_count;
+            size_t saved_owned = gen->owned_count;
             var_snapshot saved = snapshot_vars(gen);
             append_indent(gen);
             append_str(gen, "{\n");
@@ -3673,6 +3785,8 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             gen->indent_level--;
             append_indent(gen);
             append_str(gen, "}\n");
+            release_owned_since(gen, saved_owned);
+            gen->owned_count = saved_owned;
             gen->indent_level--;
             append_indent(gen);
             append_str(gen, "}\n");
@@ -3688,10 +3802,23 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
                     append_str(gen, "return;\n");
                 } else {
                     append_str(gen, "return ");
-                    if (stmt->as.ret)
+                    if (stmt->as.ret) {
+                        /* A returned local owner transfers its reference.
+                         * A borrowed value (parameter, field, element) must
+                         * be retained because the caller becomes an owner. */
+                        bool ret_class = gen->fn_return_type != NULL &&
+                            is_class_name(gen, gen->fn_return_type);
+                        bool owned_local =
+                            stmt->as.ret->kind == TESS_EXPR_IDENT &&
+                            owns_live_reference(gen, stmt->as.ret->as.ident);
+                        bool retain_value = ret_class &&
+                            !expr_produces_owned(gen, stmt->as.ret) &&
+                            !owned_local;
+                        if (retain_value) append_str(gen, "terra_rc_retain(");
                         c99_codegen_assignment_value(gen, gen->fn_return_type,
                                                      stmt->as.ret);
-                    else append_str(gen, "0");
+                        if (retain_value) append_str(gen, ")");
+                    } else append_str(gen, "0");
                     append_str(gen, ";\n");
                 }
                 /* The caller owns the returned reference. */
@@ -3716,10 +3843,13 @@ static void c99_codegen_stmt(c99_codegen *gen, tess_stmt *stmt) {
             append_str(gen, "{\n");
             size_t saved_declared = gen->declared_count;
             size_t saved_vars = gen->var_count;
+            size_t saved_owned = gen->owned_count;
             gen->indent_level++;
             for (size_t i = 0; i < stmt->as.block.count; i++) {
                 c99_codegen_stmt(gen, stmt->as.block.items[i]);
             }
+            release_owned_since(gen, saved_owned);
+            gen->owned_count = saved_owned;
             gen->declared_count = saved_declared;
             gen->var_count = saved_vars;
             gen->indent_level--;
@@ -3994,6 +4124,38 @@ static void c99_codegen_generate_functions(c99_codegen *gen,
     }
 }
 
+/* Per-class finalizer run when the last owned reference is released. It
+ * releases the references held by class-typed fields; the memory itself stays
+ * in the region arena until program exit, so a stale uncounted pointer can
+ * never dangle. */
+static void c99_codegen_generate_class_deinits(c99_codegen *gen,
+                                               tess_program *program) {
+    if (!gen || !program) return;
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *stmt = program->items[i];
+        if (!stmt || stmt->kind != TESS_STMT_CLASS || !stmt->as.class_decl)
+            continue;
+        tess_class *cls = stmt->as.class_decl;
+        append_fprintf(gen, "static void %s_rc_deinit(void* obj);\n", cls->name);
+    }
+    append_str(gen, "\n");
+    for (size_t i = 0; i < program->count; i++) {
+        tess_stmt *stmt = program->items[i];
+        if (!stmt || stmt->kind != TESS_STMT_CLASS || !stmt->as.class_decl)
+            continue;
+        tess_class *cls = stmt->as.class_decl;
+        append_fprintf(gen, "static void %s_rc_deinit(void* obj) {\n", cls->name);
+        append_fprintf(gen, "    %s* self = (%s*)obj;\n", cls->name, cls->name);
+        append_str(gen, "    (void)self;\n");
+        for (size_t j = 0; j < cls->field_count; j++) {
+            tess_field *field = &cls->fields[j];
+            if (!is_class_name(gen, field->type)) continue;
+            append_fprintf(gen, "    terra_rc_release(self->%s);\n", field->name);
+        }
+        append_str(gen, "}\n\n");
+    }
+}
+
 static void c99_codegen_generate_class_init_helpers(c99_codegen *gen,
                                                      tess_program *program) {
     /* Method prototypes are already published by c99_codegen_generate_classes
@@ -4018,9 +4180,11 @@ static void c99_codegen_generate_class_init_helpers(c99_codegen *gen,
         append_str(gen, ") {\n");
         for (size_t j = 0; j < init->param_count; j++)
             append_fprintf(gen, "    (void)%s;\n", init->params[j].name);
-        append_fprintf(gen, "    %s* instance = (%s*)%s(1, sizeof(%s));\n",
+        append_fprintf(gen,
+                       "    %s* instance = (%s*)%s(1, sizeof(%s), (void(*)(void*))%s_rc_deinit);\n",
                        cls->name, cls->name,
-                       gen->safe ? "terra_safe_calloc" : "terra_rc_calloc", cls->name);
+                       gen->safe ? "terra_safe_rc_calloc" : "terra_rc_calloc",
+                       cls->name, cls->name);
         append_str(gen, "    if (instance == NULL) return NULL;\n");
         append_ident(gen, cls->name);
         append_str(gen, "_init(instance");
@@ -4130,6 +4294,8 @@ static void c99_codegen_generate_classes(c99_codegen *gen, tess_program *program
         append_str(gen, "};\n");
     }
 
+    c99_codegen_generate_class_deinits(gen, program);
+
     c99_codegen_generate_class_init_helpers(gen, program);
 
     c99_codegen_generate_functions(gen, program);
@@ -4206,6 +4372,7 @@ static void c99_codegen_generate_main(c99_codegen *gen, tess_program *program) {
                 c99_codegen_stmt(gen, stmt);
             }
         }
+        release_all_owned(gen);
         append_str(gen, "\n");
         append_indent(gen);
         append_str(gen, "return 0;\n");
@@ -4249,6 +4416,7 @@ bool c99_codegen_init(c99_codegen *gen, size_t initial_capacity) {
     gen->owned_released = NULL;
     gen->owned_count = 0;
     gen->owned_cap = 0;
+    gen->temp_counter = 0;
 
     return true;
 }
@@ -4390,8 +4558,16 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
      * allocation. */
     append_str(gen,
         "typedef union TerraAlign { long double ld; void *p; long long ll; } TerraAlign;\n"
-        "#define TERRA_RC_OFFSET ((size_t)sizeof(TerraAlign) - sizeof(size_t))\n"
-        "#define TERRA_RC_SENTINEL ((size_t)0x7EA5A11A)\n"
+        "typedef struct TerraRCHeader {\n"
+        "    size_t count;\n"
+        "    size_t state;\n"
+        "    void (*deinit)(void*);\n"
+        "    size_t magic;\n"
+        "} TerraRCHeader;\n"
+        "#define TERRA_RC_ALIVE ((size_t)1)\n"
+        "#define TERRA_RC_DEAD ((size_t)0)\n"
+        "#define TERRA_RC_MAGIC ((size_t)0x7EA5A11A)\n"
+        "#define TERRA_RC_OFFSET ((sizeof(TerraRCHeader) + sizeof(TerraAlign) - 1) / sizeof(TerraAlign) * sizeof(TerraAlign))\n"
         "typedef struct TerraArenaChunk {\n"
         "    struct TerraArenaChunk *next;\n"
         "    size_t used;\n"
@@ -4433,49 +4609,43 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
         "    if(size != 0 && count > SIZE_MAX / size) return NULL;\n"
         "    return terra_alloc(count * size);\n"
         "}\n\n"
-        "static void* terra_rc_header(void* obj){\n"
-        "    return (unsigned char*)obj - TERRA_RC_OFFSET;\n"
-        "}\n"
-        "static size_t terra_rc_load(void* obj){\n"
-        "    size_t count;\n"
-        "    memcpy(&count, terra_rc_header(obj), sizeof count);\n"
-        "    return count;\n"
-        "}\n"
-        "static void terra_rc_store(void* obj, size_t count){\n"
-        "    memcpy(terra_rc_header(obj), &count, sizeof count);\n"
-        "    size_t sentinel = TERRA_RC_SENTINEL;\n"
-        "    memcpy((unsigned char*)terra_rc_header(obj) + sizeof count, &sentinel, sizeof sentinel);\n"
+        "static TerraRCHeader* terra_rc_header(void* obj){\n"
+        "    return (TerraRCHeader*)((unsigned char*)obj - TERRA_RC_OFFSET);\n"
         "}\n"
         "static bool terra_rc_is_counted(void* obj){\n"
-        "    size_t count = terra_rc_load(obj);\n"
-        "    if(count == 0 || count > ((size_t)1 << 48)) return false;\n"
-        "    size_t sentinel;\n"
-        "    memcpy(&sentinel, (unsigned char*)terra_rc_header(obj) + sizeof count, sizeof sentinel);\n"
-        "    return sentinel == TERRA_RC_SENTINEL;\n"
+        "    TerraRCHeader* h = terra_rc_header(obj);\n"
+        "    return h->magic == TERRA_RC_MAGIC && h->state == TERRA_RC_ALIVE &&\n"
+        "           h->count != 0 && h->count <= ((size_t)1 << 48);\n"
         "}\n"
-        "TERRA_MAYBE_UNUSED static void* terra_rc_alloc(size_t bytes){\n"
+        "TERRA_MAYBE_UNUSED static void* terra_rc_alloc(size_t bytes, void (*deinit)(void*)){\n"
         "    if(bytes > SIZE_MAX - TERRA_RC_OFFSET) return NULL;\n"
         "    unsigned char* base = (unsigned char*)terra_alloc(bytes + TERRA_RC_OFFSET);\n"
         "    if(base == NULL) return NULL;\n"
-        "    void* obj = base + TERRA_RC_OFFSET;\n"
-        "    terra_rc_store(obj, 1);\n"
-        "    return obj;\n"
+        "    TerraRCHeader* h = (TerraRCHeader*)base;\n"
+        "    h->count = 1;\n"
+        "    h->state = TERRA_RC_ALIVE;\n"
+        "    h->deinit = deinit;\n"
+        "    h->magic = TERRA_RC_MAGIC;\n"
+        "    return base + TERRA_RC_OFFSET;\n"
         "}\n"
-        "TERRA_MAYBE_UNUSED static void* terra_rc_calloc(size_t count, size_t size){\n"
+        "TERRA_MAYBE_UNUSED static void* terra_rc_calloc(size_t count, size_t size, void (*deinit)(void*)){\n"
         "    if(size != 0 && count > SIZE_MAX / size) return NULL;\n"
-        "    return terra_rc_alloc(count * size);\n"
+        "    return terra_rc_alloc(count * size, deinit);\n"
         "}\n"
         "TERRA_MAYBE_UNUSED static void* terra_rc_retain(void* obj){\n"
         "    if(obj != NULL && terra_rc_is_counted(obj)){\n"
-        "        size_t count = terra_rc_load(obj);\n"
-        "        if(count != 0) terra_rc_store(obj, count + 1);\n"
+        "        TerraRCHeader* h = terra_rc_header(obj);\n"
+        "        if(h->count < SIZE_MAX) h->count++;\n"
         "    }\n"
         "    return obj;\n"
         "}\n"
         "TERRA_MAYBE_UNUSED static void terra_rc_release(void* obj){\n"
         "    if(obj == NULL || !terra_rc_is_counted(obj)) return;\n"
-        "    size_t count = terra_rc_load(obj);\n"
-        "    if(count > 0) terra_rc_store(obj, count - 1);\n"
+        "    TerraRCHeader* h = terra_rc_header(obj);\n"
+        "    h->count--;\n"
+        "    if(h->count != 0) return;\n"
+        "    h->state = TERRA_RC_DEAD;\n"
+        "    if(h->deinit != NULL) h->deinit(obj);\n"
         "}\n\n");
     if (gen->runtime_used & RT_PUT_INT) {
         append_str(gen,
@@ -4540,6 +4710,13 @@ void c99_codegen_print_runtime_info(c99_codegen *gen) {
             "TERRA_MAYBE_UNUSED static inline void* terra_safe_calloc(size_t count, size_t size){\n"
             "    if(size != 0 && count > SIZE_MAX / size) terra_panic(\"allocation size overflow\");\n"
             "    void* p = terra_calloc(count, size);\n"
+            "    if(p == NULL) terra_panic(\"out of memory\");\n"
+            "    return p;\n"
+            "}\n");
+        append_str(gen,
+            "TERRA_MAYBE_UNUSED static inline void* terra_safe_rc_calloc(size_t count, size_t size, void (*deinit)(void*)){\n"
+            "    if(size != 0 && count > SIZE_MAX / size) terra_panic(\"allocation size overflow\");\n"
+            "    void* p = terra_rc_calloc(count, size, deinit);\n"
             "    if(p == NULL) terra_panic(\"out of memory\");\n"
             "    return p;\n"
             "}\n");
