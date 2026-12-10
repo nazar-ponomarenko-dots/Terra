@@ -171,10 +171,31 @@ counters, while a concurrent build needs atomics or actor-confined objects.
 - **M3: escape analysis.** Non-escaping class objects on the stack,
   retain/release elision, slices checked against owner lifetimes. Acceptance:
   counters show zero retain/release for non-escaping cases; same e2e output.
-- **M5: strict mode.** Optional affine/borrow checking on top of the same
-  program semantics. This is a borrow checker and needs its own language
-  design; it is not implemented. Acceptance: cyclic examples rejected at
-  compile time.
+- **M5: strict mode (design only).** Optional affine ownership checking on
+  top of the same program semantics, enabled with a flag. It is a borrow
+  checker and is not implemented; the rules below are the agreed design.
+
+  Affine rule: at any point a class value has at most one *owner*. Owners are
+  locals, class or record fields, and array or slice elements.
+  - **Move**: assigning an owned value to a new owner moves it. Sources:
+    `let b = a;` (`a` becomes unusable), storing into a field or element,
+    `return a;`, and passing `a` to a parameter marked as taking ownership.
+  - **Borrow**: reading a field, calling a method on a receiver, passing to an
+    ordinary parameter (params borrow by default), `weak(a)`, and
+    `strong(w)` (the destination retains if it takes ownership).
+  - **Use after move** is a compile error.
+  - **Dataflow**: each variable carries a state - owned, moved, or maybe-moved.
+    After `if`/`else` a variable is maybe-moved if it moved in either branch;
+    inside a loop any move is treated as maybe-moved after the loop. Reading a
+    maybe-moved value is an error unless it is reassigned first.
+  - **No escapes of borrows**: the address of a local, or a slice of it, may
+    not be stored where it outlives the local.
+  - **Cycles** become impossible without `weak`: a cycle needs an owning
+    back-edge, and a back-edge requires a second owner.
+  Acceptance: every example that passes today without aliasing still passes
+  with the flag, cyclic examples are rejected, and the accepted programs keep
+  their output. Non-goals: reference lifetimes and a full Rust-style borrow
+  checker; the mode proves unique ownership, not arbitrary sharing.
 
 Each stage must keep every existing e2e example byte-for-byte identical in
 output, in both normal and `--safe` modes, and add the corresponding sanitizer
